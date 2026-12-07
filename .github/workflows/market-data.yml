@@ -1,266 +1,61 @@
-=== DOWNLOADING DATA ===
-NVDA OK: 1258
-AAPL OK: 1258
-MSFT OK: 1258
-AMD OK: 1258
-AVGO OK: 1258
-INTC OK: 1258
-QCOM OK: 1258
-MU OK: 1258
-AMAT OK: 1258
-LRCX OK: 1258
-KLAC OK: 1258
-TXN OK: 1258
-ADI OK: 1258
-ARM OK: 810
-ORCL OK: 1258
-CRM OK: 1258
-ADBE OK: 1258
-NOW OK: 1258
-IBM OK: 1258
-CSCO OK: 1258
-PANW OK: 1258
-CRWD OK: 1258
-FTNT OK: 1258
-PLTR OK: 1258
-SNOW OK: 1258
-DDOG OK: 1258
-NET OK: 1258
-SHOP OK: 1258
-GOOGL OK: 1258
-META OK: 1258
-NFLX OK: 1258
-DIS OK: 1258
-CMCSA OK: 1258
-SPOT OK: 1258
-ROKU OK: 1239
-TSLA OK: 1258
-AMZN OK: 1258
-UBER OK: 1258
-ABNB OK: 1258
-WMT OK: 1258
-COST OK: 1258
-TGT OK: 1258
-HD OK: 1258
-LOW OK: 1258
-MCD OK: 1258
-SBUX OK: 1258
-NKE OK: 1258
-JPM OK: 1258
-BAC OK: 1258
-WFC OK: 1258
-GS OK: 1258
-MS OK: 1258
-C OK: 1258
-SCHW OK: 1258
-BLK OK: 1258
-V OK: 1258
-MA OK: 1258
-AXP OK: 1258
-PYPL OK: 1258
-COF OK: 1258
-USB OK: 1258
-PNC OK: 1258
-XOM OK: 1258
-CVX OK: 1258
-COP OK: 1258
-SLB OK: 1258
-EOG OK: 1258
-OXY OK: 1258
-MPC OK: 1258
-VLO OK: 1258
-CAT OK: 1258
-DE OK: 1258
-GE OK: 1258
-HON OK: 1258
-RTX OK: 1258
-LMT OK: 1258
-NOC OK: 1258
-GD OK: 1258
-UPS OK: 1258
-FDX OK: 1258
-UNP OK: 1258
-CSX OK: 1258
-NSC OK: 1258
-LLY OK: 1258
-UNH OK: 1258
-JNJ OK: 1258
-ABBV OK: 1258
-MRK OK: 1258
-PFE OK: 1258
-AMGN OK: 1258
-GILD OK: 1258
-BMY OK: 1258
-CVS OK: 1258
-TMO OK: 1258
-DHR OK: 1258
-ISRG OK: 1258
-KO OK: 1258
-PEP OK: 1258
-PG OK: 1258
-CL OK: 1258
-MDLZ OK: 1258
-PM OK: 1258
-MO OK: 1258
-NEE OK: 1258
-DUK OK: 1258
-SO OK: 1258
-XLK OK: 1258
-XLF OK: 1258
-XLE OK: 1258
-XLV OK: 1258
-XLI OK: 1258
-XLY OK: 1258
-XLP OK: 1258
-XLU OK: 1258
-XLB OK: 1258
-XLRE OK: 1258
-XLC OK: 1258
-SPY OK: 1258
-QQQ OK: 1258
-IWM OK: 1258
-GLD OK: 1258
-TLT OK: 1258
-
-=== TRADING AI v0.7 ===
-=== VOLATILITY CONTROL ===
-INSTRUMENTS: 122/122
-TEST PERIOD: 2025-01-16 - 2026-12-04
-DATA ADJUSTMENT: ALL
-
-=== BENCHMARKS ===
-SPY_40 | RETURN: 9.49% | ANNUAL: 4.94% | DD: 7.75% | VOL: 6.65% | SHARPE: 0.76
-SPY_60 | RETURN: 14.46% | ANNUAL: 7.45% | DD: 11.47% | VOL: 10.06% | SHARPE: 0.76
-SPY_80 | RETURN: 19.48% | ANNUAL: 9.92% | DD: 15.13% | VOL: 13.52% | SHARPE: 0.77
-SPY_100 | RETURN: 24.69% | ANNUAL: 12.45% | DD: 18.70% | VOL: 17.04% | SHARPE: 0.77
-QQQ_40 | RETURN: 10.84% | ANNUAL: 5.62% | DD: 9.54% | VOL: 9.24% | SHARPE: 0.64
-QQQ_60 | RETURN: 16.25% | ANNUAL: 8.34% | DD: 14.09% | VOL: 13.97% | SHARPE: 0.64
-QQQ_80 | RETURN: 21.56% | ANNUAL: 10.94% | DD: 18.44% | VOL: 18.74% | SHARPE: 0.65
-QQQ_100 | RETURN: 27.00% | ANNUAL: 13.55% | DD: 22.67% | VOL: 23.67% | SHARPE: 0.65
-
-=== BASE MODELS ===
---------------------------
-STRATEGY: CONSERVATIVE
-FINAL CAPITAL: 126653.90 USD
-RETURN: 26.65% | ANNUAL: 13.39%
-MAX DRAWDOWN: 11.10% | SHARPE: 1.23 | CALMAR: 1.21
-ANNUAL VOLATILITY: 10.68%
-AVG MONTH: 0.95% | WORST MONTH: -3.09%
-POSITIVE MONTHS: 13/22 | MONTHS >=5%: 2/22
-PERIOD RETURNS: 5.49% / 10.58% / 8.57%
-TRADES: 160 | COSTS: 1833.94 USD | TURNOVER: 9.17x
-AVG EXPOSURE: 36.41%
-MISSING BARS: 0 | MAX STALE: 0
-RESEARCH FILTER: FAIL
-VS SPY SAME EXPOSURE CAP: 17.16 pp
-VS QQQ SAME EXPOSURE CAP: 15.82 pp
---------------------------
-STRATEGY: BALANCED
-FINAL CAPITAL: 141303.46 USD
-RETURN: 41.30% | ANNUAL: 20.18%
-MAX DRAWDOWN: 16.23% | SHARPE: 1.22 | CALMAR: 1.24
-ANNUAL VOLATILITY: 16.13%
-AVG MONTH: 1.41% | WORST MONTH: -4.67%
-POSITIVE MONTHS: 13/22 | MONTHS >=5%: 4/22
-PERIOD RETURNS: 8.05% / 16.06% / 12.68%
-TRADES: 163 | COSTS: 2904.16 USD | TURNOVER: 14.52x
-AVG EXPOSURE: 54.78%
-MISSING BARS: 0 | MAX STALE: 0
-RESEARCH FILTER: PASS
-VS SPY SAME EXPOSURE CAP: 26.84 pp
-VS QQQ SAME EXPOSURE CAP: 25.05 pp
---------------------------
-STRATEGY: GROWTH
-FINAL CAPITAL: 158114.47 USD
-RETURN: 58.11% | ANNUAL: 27.58%
-MAX DRAWDOWN: 21.09% | SHARPE: 1.23 | CALMAR: 1.31
-ANNUAL VOLATILITY: 21.63%
-AVG MONTH: 1.91% | WORST MONTH: -6.29%
-POSITIVE MONTHS: 13/22 | MONTHS >=5%: 6/22
-PERIOD RETURNS: 10.71% / 21.81% / 17.24%
-TRADES: 162 | COSTS: 4116.85 USD | TURNOVER: 20.58x
-AVG EXPOSURE: 73.25%
-MISSING BARS: 0 | MAX STALE: 0
-RESEARCH FILTER: FAIL
-VS SPY SAME EXPOSURE CAP: 38.63 pp
-VS QQQ SAME EXPOSURE CAP: 36.55 pp
---------------------------
-STRATEGY: DYNAMIC_VOLATILITY
-FINAL CAPITAL: 135391.64 USD
-RETURN: 35.39% | ANNUAL: 17.48%
-MAX DRAWDOWN: 15.43% | SHARPE: 1.07 | CALMAR: 1.13
-ANNUAL VOLATILITY: 16.24%
-AVG MONTH: 1.24% | WORST MONTH: -5.35%
-POSITIVE MONTHS: 13/22 | MONTHS >=5%: 5/22
-PERIOD RETURNS: 5.49% / 14.56% / 12.04%
-TRADES: 425 | COSTS: 3887.44 USD | TURNOVER: 19.44x
-AVG EXPOSURE: 57.37%
-MISSING BARS: 0 | MAX STALE: 0
-RESEARCH FILTER: FAIL
-VS SPY SAME EXPOSURE CAP: 15.91 pp
-VS QQQ SAME EXPOSURE CAP: 13.83 pp
-
-=== ROBUSTNESS TEST ===
-TOP: 4 | LOOKBACK: 105 | DELAY: 0 | ANNUAL: 20.29% | DD: 13.63% | SHARPE: 1.40 | MISSING: 0
-TOP: 4 | LOOKBACK: 105 | DELAY: 2 | ANNUAL: 17.13% | DD: 16.15% | SHARPE: 1.13 | MISSING: 0
-TOP: 4 | LOOKBACK: 105 | DELAY: 4 | ANNUAL: 11.45% | DD: 17.35% | SHARPE: 0.76 | MISSING: 0
-TOP: 4 | LOOKBACK: 126 | DELAY: 0 | ANNUAL: 15.25% | DD: 14.92% | SHARPE: 1.04 | MISSING: 0
-TOP: 4 | LOOKBACK: 126 | DELAY: 2 | ANNUAL: 19.38% | DD: 13.75% | SHARPE: 1.30 | MISSING: 0
-TOP: 4 | LOOKBACK: 126 | DELAY: 4 | ANNUAL: 9.11% | DD: 15.40% | SHARPE: 0.68 | MISSING: 0
-TOP: 4 | LOOKBACK: 147 | DELAY: 0 | ANNUAL: 21.30% | DD: 16.23% | SHARPE: 1.42 | MISSING: 19
-TOP: 4 | LOOKBACK: 147 | DELAY: 2 | ANNUAL: 22.42% | DD: 13.90% | SHARPE: 1.46 | MISSING: 19
-TOP: 4 | LOOKBACK: 147 | DELAY: 4 | ANNUAL: 22.26% | DD: 16.04% | SHARPE: 1.47 | MISSING: 19
-TOP: 5 | LOOKBACK: 105 | DELAY: 0 | ANNUAL: 22.41% | DD: 16.43% | SHARPE: 1.41 | MISSING: 0
-TOP: 5 | LOOKBACK: 105 | DELAY: 2 | ANNUAL: 22.46% | DD: 16.95% | SHARPE: 1.35 | MISSING: 0
-TOP: 5 | LOOKBACK: 105 | DELAY: 4 | ANNUAL: 11.76% | DD: 19.25% | SHARPE: 0.75 | MISSING: 0
-TOP: 5 | LOOKBACK: 126 | DELAY: 0 | ANNUAL: 20.18% | DD: 16.23% | SHARPE: 1.22 | MISSING: 0
-TOP: 5 | LOOKBACK: 126 | DELAY: 2 | ANNUAL: 22.82% | DD: 15.87% | SHARPE: 1.40 | MISSING: 0
-TOP: 5 | LOOKBACK: 126 | DELAY: 4 | ANNUAL: 16.55% | DD: 16.64% | SHARPE: 1.06 | MISSING: 0
-TOP: 5 | LOOKBACK: 147 | DELAY: 0 | ANNUAL: 29.96% | DD: 17.65% | SHARPE: 1.69 | MISSING: 19
-TOP: 5 | LOOKBACK: 147 | DELAY: 2 | ANNUAL: 25.55% | DD: 14.32% | SHARPE: 1.50 | MISSING: 19
-TOP: 5 | LOOKBACK: 147 | DELAY: 4 | ANNUAL: 23.39% | DD: 16.73% | SHARPE: 1.35 | MISSING: 19
-TOP: 6 | LOOKBACK: 105 | DELAY: 0 | ANNUAL: 16.84% | DD: 15.17% | SHARPE: 1.17 | MISSING: 0
-TOP: 6 | LOOKBACK: 105 | DELAY: 2 | ANNUAL: 17.48% | DD: 16.44% | SHARPE: 1.19 | MISSING: 0
-TOP: 6 | LOOKBACK: 105 | DELAY: 4 | ANNUAL: 13.39% | DD: 16.62% | SHARPE: 0.93 | MISSING: 0
-TOP: 6 | LOOKBACK: 126 | DELAY: 0 | ANNUAL: 15.57% | DD: 14.22% | SHARPE: 1.09 | MISSING: 0
-TOP: 6 | LOOKBACK: 126 | DELAY: 2 | ANNUAL: 18.84% | DD: 14.68% | SHARPE: 1.29 | MISSING: 0
-TOP: 6 | LOOKBACK: 126 | DELAY: 4 | ANNUAL: 16.96% | DD: 15.30% | SHARPE: 1.18 | MISSING: 0
-TOP: 6 | LOOKBACK: 147 | DELAY: 0 | ANNUAL: 24.29% | DD: 13.57% | SHARPE: 1.62 | MISSING: 19
-TOP: 6 | LOOKBACK: 147 | DELAY: 2 | ANNUAL: 25.77% | DD: 12.17% | SHARPE: 1.65 | MISSING: 19
-TOP: 6 | LOOKBACK: 147 | DELAY: 4 | ANNUAL: 23.74% | DD: 16.27% | SHARPE: 1.52 | MISSING: 19
-
-=== ROBUSTNESS SUMMARY ===
-VALID TESTS: 18/27
-MEDIAN ANNUAL: 17.05%
-MEDIAN DD: 16.01%
-MEDIAN SHARPE: 1.18
-POSITIVE TESTS: 18/27
-DD BELOW 20%: 18/27
-ANNUAL ABOVE 20%: 5/27
-BEATING SPY_60: 18/27
-BEATING QQQ_60: 18/27
-
-=== COST STRESS TEST ===
-CONSERVATIVE | COST: 0.10% | ANNUAL: 13.79% | DD: 11.01% | SHARPE: 1.27
-CONSERVATIVE | COST: 0.20% | ANNUAL: 13.39% | DD: 11.10% | SHARPE: 1.23
-CONSERVATIVE | COST: 0.40% | ANNUAL: 12.32% | DD: 11.25% | SHARPE: 1.14
-BALANCED | COST: 0.10% | ANNUAL: 21.04% | DD: 16.14% | SHARPE: 1.27
-BALANCED | COST: 0.20% | ANNUAL: 20.18% | DD: 16.23% | SHARPE: 1.22
-BALANCED | COST: 0.40% | ANNUAL: 18.88% | DD: 16.44% | SHARPE: 1.15
-GROWTH | COST: 0.10% | ANNUAL: 28.45% | DD: 20.92% | SHARPE: 1.27
-GROWTH | COST: 0.20% | ANNUAL: 27.58% | DD: 21.09% | SHARPE: 1.23
-GROWTH | COST: 0.40% | ANNUAL: 25.34% | DD: 21.34% | SHARPE: 1.15
-DYNAMIC_VOLATILITY | COST: 0.10% | ANNUAL: 18.61% | DD: 15.29% | SHARPE: 1.13
-DYNAMIC_VOLATILITY | COST: 0.20% | ANNUAL: 17.48% | DD: 15.43% | SHARPE: 1.07
-DYNAMIC_VOLATILITY | COST: 0.40% | ANNUAL: 15.53% | DD: 15.70% | SHARPE: 0.97
-
-=== FINAL SUMMARY ===
-CONSERVATIVE | ANNUAL: 13.39% | DD: 11.10% | SHARPE: 1.23 | FILTER: FAIL
-BALANCED | ANNUAL: 20.18% | DD: 16.23% | SHARPE: 1.22 | FILTER: PASS
-GROWTH | ANNUAL: 27.58% | DD: 21.09% | SHARPE: 1.23 | FILTER: FAIL
-DYNAMIC_VOLATILITY | ANNUAL: 17.48% | DD: 15.43% | SHARPE: 1.07 | FILTER: FAIL
-QUALIFIED MODELS: 1/4
-ROBUSTNESS TESTS: 27
-DATA SUCCESS: 122/122
-INDEPENDENT VALIDATION: NOT STARTED
-ORDERS SUBMITTED: 0
+name: TRADING AI - Live Scanner v0.8.1
+"on":
+  workflow_dispatch:
+  schedule:
+    - cron: '30 22 * * 1-5'
+permissions:
+  contents: read
+concurrency:
+  group: trading-ai-scanner
+  cancel-in-progress: false
+jobs:
+  scanner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Scan market
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+        run: |
+          node --input-type=module <<'JS'
+          const groups={TECHNOLOGY:'NVDA AAPL MSFT AMD AVGO INTC QCOM MU AMAT LRCX KLAC TXN ADI ARM ORCL CRM ADBE NOW IBM CSCO PANW CRWD FTNT PLTR SNOW DDOG NET SHOP',COMMUNICATION:'GOOGL META NFLX DIS CMCSA SPOT ROKU',CONSUMER:'TSLA AMZN UBER ABNB WMT COST TGT HD LOW MCD SBUX NKE',FINANCE:'JPM BAC WFC GS MS C SCHW BLK V MA AXP PYPL COF USB PNC',ENERGY:'XOM CVX COP SLB EOG OXY MPC VLO',INDUSTRIAL:'CAT DE GE HON RTX LMT NOC GD UPS FDX UNP CSX NSC',HEALTHCARE:'LLY UNH JNJ ABBV MRK PFE AMGN GILD BMY CVS TMO DHR ISRG',STAPLES:'KO PEP PG CL MDLZ PM MO',UTILITIES:'NEE DUK SO'};
+          const sectors=new Map(Object.entries(groups).flatMap(([g,s])=>s.split(' ').map(x=>[x,g])));
+          const cfg={capital:100000,exposure:0.6,top:5,lookback:126,sectorLimit:0.4,cost:0.002};
+          const headers={'APCA-API-KEY-ID':process.env.ALPACA_API_KEY,'APCA-API-SECRET-KEY':process.env.ALPACA_SECRET_KEY};
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+          async function api(base,path,params={}){for(let i=0;i<4;i++){const r=await fetch(base+path+'?'+new URLSearchParams(params),{headers,signal:AbortSignal.timeout(30000)});if(r.ok)return r.json();if(r.status!==429&&r.status<500)throw Error('HTTP '+r.status);await sleep(3000*(i+1));}throw Error('API retries exhausted');}
+          const paper='https://paper-api.alpaca.markets';
+          const market='https://data.alpaca.markets';
+          const now=new Date();
+          const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);
+          const start=new Date(now-550*86400000).toISOString().slice(0,10);
+          const calendar=await api(paper,'/v2/calendar',{start,end:today});
+          const completed=calendar.filter(x=>x.date<today||(x.date===today&&new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now)>=x.close));
+          if(completed.length<201)throw Error('Insufficient calendar');
+          const latest=completed.at(-1).date;
+          const nextCalendar=await api(paper,'/v2/calendar',{start:latest,end:new Date(now.getTime()+40*86400000).toISOString().slice(0,10)});
+          const next=nextCalendar.find(x=>x.date>latest)?.date;
+          if(!next)throw Error('Next session unavailable');
+          const rebalance=latest.slice(0,7)!==next.slice(0,7);
+          const dates=completed.slice(-200).map(x=>x.date);
+          async function bars(s,adjustment){let token;const out=[];do{const p={timeframe:'1Day',start:dates[0]+'T00:00:00Z',end:new Date(new Date(latest+'T00:00:00Z').getTime()+86400000).toISOString(),feed:'iex',adjustment,limit:10000};if(token)p.page_token=token;const d=await api(market,'/v2/stocks/'+s+'/bars',p);out.push(...(d.bars||[]));token=d.next_page_token;}while(token);return new Map(out.map(b=>[b.t.slice(0,10),b]));}
+          function feature(map){const a=dates.map(d=>map.get(d));if(a.some(b=>!b||!Number.isFinite(b.c)||b.c<=0))return null;const c=a.map(b=>b.c);const r=c.slice(-21).map((v,i)=>Math.log(v/c[c.length-22+i]));const avg=r.reduce((s,v)=>s+v,0)/r.length;return {momentum:c.at(-1)/c.at(-127)-1,vol:Math.max(.01,Math.sqrt(r.reduce((s,v)=>s+(v-avg)**2,0)/r.length*252))};}
+          const spy=feature(await bars('SPY','all'));if(!spy)throw Error('Incomplete SPY data');
+          const ranked=[],excluded=[],errors=[];
+          for(const [symbol,sector] of sectors){try{const f=feature(await bars(symbol,'all'));if(!f)excluded.push({symbol,reason:'Incomplete 200-session history'});else ranked.push({symbol,sector,...f,score:f.momentum-spy.momentum,eligible:f.momentum>0&&f.momentum>spy.momentum});}catch(e){errors.push({symbol,reason:e.message});}await sleep(350);}
+          if(errors.length)throw Error('Scan incomplete: '+errors.map(x=>x.symbol).join(','));
+          ranked.sort((a,b)=>b.score-a.score||a.symbol.localeCompare(b.symbol));
+          const selected=[],counts={};for(const x of ranked){if(!x.eligible||(counts[x.sector]||0)>=2)continue;selected.push(x);counts[x.sector]=(counts[x.sector]||0)+1;if(selected.length===5)break;}
+          const total=selected.reduce((s,x)=>s+1/x.vol,0),used={};let cash=cfg.capital;const targets=[];
+          for(const x of selected){const w=Math.max(0,Math.min((1/x.vol)/total*selected.length/5,0.4-(used[x.sector]||0),0.3));used[x.sector]=(used[x.sector]||0)+w;const raw=(await bars(x.symbol,'raw')).get(latest);if(!raw||!Number.isFinite(raw.c)||raw.c<=0)throw Error('Missing raw price '+x.symbol);const budget=cfg.capital*cfg.exposure*w;const shares=Math.floor(budget/(raw.c*(1+cfg.cost)));const notional=shares*raw.c;cash-=notional*(1+cfg.cost);targets.push({symbol:x.symbol,sector:x.sector,targetWeight:cfg.exposure*w,referencePrice:raw.c,estimatedShares:shares,estimatedNotional:notional});}
+          const report={version:'0.8.1',generatedAt:now.toISOString(),session:latest,nextSession:next,mode:rebalance?'MONTHLY_TARGET':'PREVIEW_ONLY',config:cfg,spyMomentum:spy.momentum,universe:sectors.size,ranked,excluded,targets,estimatedCash:cash,ordersSubmitted:0,notes:'Model targets from hypothetical cash account; not actual positions or executable orders. Prices are previous close references.'};
+          const fs=await import('node:fs/promises');await fs.mkdir('output',{recursive:true});await fs.writeFile('output/signals.json',JSON.stringify(report,null,2));
+          console.log('=== SCANNER SUMMARY ===');console.log('SESSION:',latest,'NEXT:',next,'MODE:',report.mode);console.log('UNIVERSE:',sectors.size,'RANKED:',ranked.length,'EXCLUDED:',excluded.length);console.log('TARGET COUNT:',targets.length,'ORDERS SUBMITTED: 0');
+          JS
+      - name: Save signal report
+        uses: actions/upload-artifact@v4
+        with:
+          name: trading-ai-signals
+          path: output/signals.json
+          retention-days: 30
