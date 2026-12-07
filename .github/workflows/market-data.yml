@@ -1,4 +1,4 @@
-name: TRADING AI - Rotation v0.5
+name: TRADING AI - Risk Management v0.6
 
 on:
   workflow_dispatch:
@@ -7,78 +7,102 @@ permissions:
   contents: read
 
 jobs:
-  rotation:
+  research:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
-      - name: Rotation strategy research
+      - name: Risk management research
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
         run: |
           node --input-type=module <<'JS'
 
-          const stocks = `
-          NVDA AAPL MSFT TSLA AMZN GOOGL META AMD AVGO
-          INTC QCOM MU AMAT LRCX KLAC TXN ADI ARM
-          ORCL CRM ADBE NOW IBM CSCO PANW CRWD
-          FTNT PLTR SNOW DDOG NET SHOP UBER ABNB
-          NFLX DIS CMCSA SPOT ROKU
-          JPM BAC WFC GS MS C SCHW BLK V MA AXP
-          PYPL COF USB PNC
-          XOM CVX COP SLB EOG OXY MPC VLO
-          CAT DE GE HON RTX LMT NOC GD UPS FDX
-          UNP CSX NSC
-          LLY UNH JNJ ABBV MRK PFE AMGN GILD
-          BMY CVS TMO DHR ISRG
-          WMT COST TGT HD LOW MCD SBUX NKE
-          KO PEP PG CL MDLZ PM MO
-          NEE DUK SO
+          const groups = {
+            TECHNOLOGY: `
+              NVDA AAPL MSFT AMD AVGO INTC QCOM MU
+              AMAT LRCX KLAC TXN ADI ARM ORCL CRM
+              ADBE NOW IBM CSCO PANW CRWD FTNT PLTR
+              SNOW DDOG NET SHOP
+            `,
+            COMMUNICATION: `
+              GOOGL META NFLX DIS CMCSA SPOT ROKU
+            `,
+            CONSUMER: `
+              TSLA AMZN UBER ABNB WMT COST TGT HD
+              LOW MCD SBUX NKE
+            `,
+            FINANCE: `
+              JPM BAC WFC GS MS C SCHW BLK V MA AXP
+              PYPL COF USB PNC
+            `,
+            ENERGY: `
+              XOM CVX COP SLB EOG OXY MPC VLO
+            `,
+            INDUSTRIAL: `
+              CAT DE GE HON RTX LMT NOC GD UPS FDX
+              UNP CSX NSC
+            `,
+            HEALTHCARE: `
+              LLY UNH JNJ ABBV MRK PFE AMGN GILD
+              BMY CVS TMO DHR ISRG
+            `,
+            STAPLES: `
+              KO PEP PG CL MDLZ PM MO
+            `,
+            UTILITIES: `
+              NEE DUK SO
+            `
+          };
+
+          const sectorMap=new Map();
+
+          for(const [sector,list] of
+              Object.entries(groups)) {
+            for(const s of list.trim().split(/\s+/))
+              sectorMap.set(s,sector);
+          }
+
+          const stocks=[...sectorMap.keys()];
+
+          const etfs=`
+            XLK XLF XLE XLV XLI XLY XLP XLU
+            XLB XLRE XLC SPY QQQ IWM GLD TLT
           `.trim().split(/\s+/);
 
-          const sectors = `
-          XLK XLF XLE XLV XLI XLY XLP
-          XLU XLB XLRE XLC
-          `.trim().split(/\s+/);
-
-          const etfs = [
-            ...sectors,
-            'SPY','QQQ','IWM','GLD','TLT'
-          ];
-
-          const symbols = [
+          const symbols=[
             ...new Set([...stocks,...etfs])
           ];
 
-          const cfg = {
+          const cfg={
             capital:100000,
-            fee:0.0015,
-            slip:0.0005,
-            maxMissing:5
+            baseCost:0.002,
+            sectorLimit:0.40,
+            maxMissing:5,
+            minTrainTrades:30
           };
 
-          const headers = {
+          const headers={
             'APCA-API-KEY-ID':
               process.env.ALPACA_API_KEY,
             'APCA-API-SECRET-KEY':
               process.env.ALPACA_SECRET_KEY
           };
 
-          const mean = a => a.length ?
-            a.reduce((s,v)=>s+v,0)/a.length : NaN;
+          const mean=a=>a.length?
+            a.reduce((s,v)=>s+v,0)/a.length:NaN;
 
-          const fmt = n =>
-            Number.isFinite(n) ?
-            n.toFixed(2) : 'N/A';
+          const fmt=n=>Number.isFinite(n)?
+            n.toFixed(2):'N/A';
 
-          const sleep = ms =>
+          const sleep=ms=>
             new Promise(r=>setTimeout(r,ms));
 
-          const end = new Date();
+          const end=new Date();
           end.setUTCHours(0,0,0,0);
 
-          const start = new Date(end);
+          const start=new Date(end);
           start.setUTCFullYear(
             start.getUTCFullYear()-5
           );
@@ -122,10 +146,10 @@ jobs:
                   'HTTP '+response.status
                 );
 
-              const data=await response.json();
+              const d=await response.json();
 
-              bars.push(...(data.bars||[]));
-              token=data.next_page_token||null;
+              bars.push(...(d.bars||[]));
+              token=d.next_page_token||null;
 
             } while(token);
 
@@ -177,52 +201,42 @@ jobs:
           if(!raw.has('SPY') || !raw.has('QQQ'))
             throw new Error('Missing benchmark');
 
-          if(raw.size<symbols.length*0.8)
+          if(raw.size<symbols.length*0.9)
             throw new Error('Insufficient coverage');
 
           const dates=raw.get('SPY')
             .map(b=>b.t.slice(0,10));
 
           const data=new Map();
+          const features=new Map();
 
           for(const [s,bars] of raw) {
             const map=new Map(
               bars.map(b=>[b.t.slice(0,10),b])
             );
 
-            data.set(
-              s,
-              dates.map(d=>map.get(d)||null)
+            const aligned=dates.map(
+              d=>map.get(d)||null
             );
-          }
 
-          const features=new Map();
+            data.set(s,aligned);
 
-          for(const [s,bars] of data) {
-            const f=bars.map((b,i)=>{
+            const f=aligned.map((b,i)=>{
               if(!b || i<200) return null;
 
-              const history=bars.slice(i-199,i+1);
+              const history=aligned.slice(
+                i-199,i+1
+              );
 
               if(history.some(x=>!x))
                 return null;
 
-              const ma200=mean(
-                history.map(x=>x.c)
-              );
-
-              const ma50=mean(
-                history.slice(-50).map(x=>x.c)
-              );
-
               const returns=[];
 
               for(let j=i-20;j<=i;j++) {
-                returns.push(
-                  Math.log(
-                    bars[j].c/bars[j-1].c
-                  )
-                );
+                returns.push(Math.log(
+                  aligned[j].c/aligned[j-1].c
+                ));
               }
 
               const avg=mean(returns);
@@ -233,11 +247,14 @@ jobs:
 
               return {
                 close:b.c,
-                ma200,
-                ma50,
-                m21:b.c/bars[i-21].c-1,
-                m63:b.c/bars[i-63].c-1,
-                m126:b.c/bars[i-126].c-1,
+                ma50:mean(
+                  history.slice(-50).map(x=>x.c)
+                ),
+                ma200:mean(
+                  history.map(x=>x.c)
+                ),
+                m63:b.c/aligned[i-63].c-1,
+                m126:b.c/aligned[i-126].c-1,
                 vol:Math.max(vol,0.01)
               };
             });
@@ -245,83 +262,50 @@ jobs:
             features.set(s,f);
           }
 
-          const strategies=[
-            'RELATIVE_STRENGTH',
-            'DUAL_MOMENTUM',
-            'SECTOR_ROTATION',
-            'MONTHLY_ROTATION',
-            'VOL_ADJUSTED',
-            'MARKET_REGIME',
-            'ETF_ROTATION'
-          ];
+          const rankingCache=new Map();
 
-          function momentum(f,lookback) {
-            return f['m'+lookback];
-          }
+          function ranking(name,i,lookback) {
+            const key=
+              name+'|'+i+'|'+lookback;
 
-          function select(name,i,p) {
+            if(rankingCache.has(key))
+              return rankingCache.get(key);
+
             const market=features.get('SPY')[i];
 
             if(!market) return [];
 
-            const marketMomentum=
-              momentum(market,p.lookback);
-
-            let universe=stocks;
-
-            if(name==='SECTOR_ROTATION')
-              universe=sectors;
-
-            if(name==='ETF_ROTATION')
-              universe=etfs;
-
-            if(name==='MARKET_REGIME' &&
-               market.close<market.ma200)
-              return [];
-
+            const field='m'+lookback;
             const ranked=[];
 
-            for(const s of universe) {
+            for(const s of stocks) {
               const f=features.get(s)?.[i];
 
               if(!f) continue;
 
-              const m=momentum(f,p.lookback);
-              let score=m;
+              const m=f[field];
+
+              let score;
 
               if(name==='RELATIVE_STRENGTH') {
-                if(m<=marketMomentum) continue;
-                score=m-marketMomentum;
-              }
-
-              if(name==='DUAL_MOMENTUM') {
-                if(m<=0 || m<=marketMomentum)
+                if(m<=0 || m<=market[field])
                   continue;
-              }
 
-              if(name==='SECTOR_ROTATION' ||
-                 name==='ETF_ROTATION') {
-                if(m<=0) continue;
-              }
+                score=m-market[field];
 
-              if(name==='MONTHLY_ROTATION') {
-                if(m<=0) continue;
-                score=m;
-              }
-
-              if(name==='VOL_ADJUSTED') {
-                if(m<=0) continue;
-                score=m/f.vol;
-              }
-
-              if(name==='MARKET_REGIME') {
+              } else {
                 if(m<=0 || f.close<f.ma200)
                   continue;
 
                 score=m/f.vol;
               }
 
-              ranked.push({symbol:s,score});
+              ranked.push({
+                symbol:s,
+                score,
+                vol:f.vol,
+                sector:sectorMap.get(s)
+              });
             }
 
             ranked.sort(
@@ -329,36 +313,121 @@ jobs:
               a.symbol.localeCompare(b.symbol)
             );
 
-            return ranked.slice(0,p.top)
-              .map(x=>x.symbol);
+            rankingCache.set(key,ranked);
+
+            return ranked;
           }
 
-          function weekKey(date) {
-            const d=new Date(date+'T00:00:00Z');
+          function marketExposure(i,p) {
+            const f=features.get('SPY')[i];
 
-            const day=(d.getUTCDay()+6)%7;
+            if(!f) return 0;
 
-            d.setUTCDate(d.getUTCDate()-day);
+            if(p.filter==='none')
+              return p.exposure;
 
-            return d.toISOString().slice(0,10);
+            if(p.filter==='ma200')
+              return f.close>=f.ma200?
+                p.exposure:0;
+
+            if(f.close<f.ma200)
+              return 0;
+
+            if(f.ma50<f.ma200 ||
+               f.close<f.ma50)
+              return p.exposure*0.5;
+
+            return p.exposure;
           }
 
-          function periodKey(date,freq) {
-            return freq==='monthly' ?
-              date.slice(0,7) : weekKey(date);
+          function weights(name,i,p) {
+            const ranked=ranking(
+              name,i,p.lookback
+            );
+
+            const selected=[];
+            const counts=new Map();
+
+            const maxPerSector=Math.max(
+              1,Math.floor(
+                p.top*cfg.sectorLimit
+              )
+            );
+
+            for(const item of ranked) {
+              const count=
+                counts.get(item.sector)||0;
+
+              if(count>=maxPerSector)
+                continue;
+
+              selected.push(item);
+
+              counts.set(
+                item.sector,count+1
+              );
+
+              if(selected.length>=p.top)
+                break;
+            }
+
+            const result=new Map();
+
+            const total=selected.reduce(
+              (s,x)=>s+(
+                p.weight==='inverse_vol'?
+                1/x.vol:1
+              ),0
+            );
+
+            const allocation=
+              selected.length/p.top;
+
+            const sectorWeights=new Map();
+
+            for(const item of selected) {
+              const rawWeight=(
+                p.weight==='inverse_vol'?
+                1/item.vol:1
+              )/total*allocation;
+
+              const used=
+                sectorWeights.get(item.sector)||0;
+
+              const weight=Math.max(
+                0,Math.min(
+                  rawWeight,
+                  cfg.sectorLimit-used,
+                  1.5/p.top
+                )
+              );
+
+              result.set(item.symbol,weight);
+
+              sectorWeights.set(
+                item.sector,used+weight
+              );
+            }
+
+            return result;
           }
 
-          function makeAccount() {
+          function account(cost) {
             return {
               cash:cfg.capital,
               positions:new Map(),
+              cost,
               trades:0,
               costs:0,
+              turnover:0,
               missing:0,
               maxStale:0,
+              warnings:new Set(),
               curve:[],
-              turnover:0,
-              warnings:new Set()
+              peak:cfg.capital,
+              targetWeights:new Map(),
+              lastExposure:null,
+              riskFactor:1
             };
           }
 
@@ -374,17 +443,17 @@ jobs:
           function sell(a,s,qty,price) {
             const p=a.positions.get(s);
 
+            if(!p) return;
+
             qty=Math.min(qty,p.qty);
 
             if(qty<=0) return;
 
             const gross=qty*price;
+            const cost=gross*a.cost;
 
-            const proceeds=gross*
-              (1-cfg.slip)*(1-cfg.fee);
-
-            a.cash+=proceeds;
-            a.costs+=gross-proceeds;
+            a.cash+=gross-cost;
+            a.costs+=cost;
             a.turnover+=gross;
             a.trades++;
 
@@ -395,21 +464,20 @@ jobs:
           }
 
           function buy(a,s,qty,price) {
-            const unit=price*
-              (1+cfg.slip)*(1+cfg.fee);
-
             qty=Math.min(
               qty,
-              Math.floor(a.cash/unit)
+              Math.floor(
+                a.cash/(price*(1+a.cost))
+              )
             );
 
             if(qty<=0) return;
 
             const gross=qty*price;
-            const cost=qty*unit;
+            const cost=gross*a.cost;
 
-            a.cash-=cost;
-            a.costs+=cost-gross;
+            a.cash-=gross+cost;
+            a.costs+=cost;
             a.turnover+=gross;
             a.trades++;
 
@@ -427,10 +495,80 @@ jobs:
             }
           }
 
+          function rebalance(a,i,exposure) {
+            const equity=value(a);
+            const targets=new Map();
+
+            for(const [s,w] of a.targetWeights) {
+              const b=data.get(s)?.[i];
+
+              if(!b) continue;
+
+              targets.set(
+                s,
+                Math.floor(
+                  equity*w*exposure/b.o
+                )
+              );
+            }
+
+            for(const [s,p] of a.positions) {
+              const b=data.get(s)?.[i];
+
+              if(!b) continue;
+
+              const target=targets.get(s)||0;
+
+              if(p.qty>target)
+                sell(a,s,p.qty-target,b.o);
+            }
+
+            for(const [s,target] of targets) {
+              const b=data.get(s)?.[i];
+
+              if(!b) continue;
+
+              const current=
+                a.positions.get(s)?.qty||0;
+
+              if(target>current)
+                buy(a,s,target-current,b.o);
+            }
+          }
+
           function simulate(a,name,p,from,to) {
             for(let i=from;i<to;i++) {
               const date=dates[i];
 
+              // Risk decisions use prior close.
+              const priorEquity=value(a);
+
+              const drawdown=Math.max(
+                0,1-priorEquity/a.peak
+              );
+
+              if(p.riskControl) {
+                if(drawdown>=0.15)
+                  a.riskFactor=0.25;
+                else if(drawdown>=0.10)
+                  a.riskFactor=Math.min(
+                    a.riskFactor,0.5
+                  );
+                else if(drawdown<=0.05)
+                  a.riskFactor=1;
+                else if(drawdown<=0.08)
+                  a.riskFactor=Math.max(
+                    a.riskFactor,0.5
+                  );
+              } else {
+                a.riskFactor=1;
+              }
+
+              const exposure=
+                marketExposure(i-1,p)*
+                a.riskFactor;
+
+              // Mark positions at session open.
               for(const [s,pos] of a.positions) {
                 const b=data.get(s)?.[i];
 
@@ -450,53 +588,39 @@ jobs:
                 }
               }
 
-              const rebalance=
-                i===from ||
-                periodKey(date,p.freq)!==
-                periodKey(dates[i-1],p.freq);
+              const newMonth=
+                date.slice(0,7)!==
+                dates[i-1].slice(0,7);
 
-              if(rebalance) {
-                // Signals use previous session only.
-                const selected=select(name,i-1,p);
-                const wanted=new Set(selected);
+              const scheduled=
+                i===from || newMonth;
 
-                const equity=value(a);
+              if(scheduled) {
+                a.targetWeights=weights(
+                  name,i-1,p
+                );
+              }
 
-                // Unavailable slots remain in cash.
-                const weight=1/p.top;
-                const targetValue=equity*weight;
+              const riskChanged=
+                a.lastExposure===null ||
+                Math.abs(
+                  exposure-a.lastExposure
+                )>0.000001;
 
-                // Sell before buying.
-                for(const [s,pos] of a.positions) {
-                  const b=data.get(s)?.[i];
+              if(scheduled || riskChanged) {
+                rebalance(a,i,exposure);
+                a.lastExposure=exposure;
+              }
 
-                  if(!b) continue;
+              // Retry unavailable exits.
+              for(const [s,pos] of a.positions) {
+                const b=data.get(s)?.[i];
 
-                  const target=wanted.has(s) ?
-                    Math.floor(targetValue/b.o) : 0;
+                if(!b) continue;
 
-                  if(pos.qty>target)
-                    sell(
-                      a,s,pos.qty-target,b.o
-                    );
-                }
-
-                for(const s of selected) {
-                  const b=data.get(s)?.[i];
-
-                  if(!b) continue;
-
-                  const current=
-                    a.positions.get(s)?.qty||0;
-
-                  const target=
-                    Math.floor(targetValue/b.o);
-
-                  if(target>current)
-                    buy(
-                      a,s,target-current,b.o
-                    );
-                }
+                if(exposure===0 ||
+                   !a.targetWeights.has(s))
+                  sell(a,s,pos.qty,b.o);
               }
 
               for(const [s,pos] of a.positions) {
@@ -510,6 +634,8 @@ jobs:
               if(!Number.isFinite(equity) ||
                  equity<=0)
                 throw new Error('Invalid equity');
+
+              a.peak=Math.max(a.peak,equity);
 
               a.curve.push({
                 date,
@@ -525,6 +651,7 @@ jobs:
 
             let peak=cfg.capital;
             let dd=0;
+
             const daily=[];
             const months=new Map();
 
@@ -537,13 +664,11 @@ jobs:
                 dd,(peak-c.equity)/peak
               );
 
-              const previous=i===0 ?
-                cfg.capital :
+              const prev=i===0?
+                cfg.capital:
                 curve[i-1].equity;
 
-              daily.push(
-                c.equity/previous-1
-              );
+              daily.push(c.equity/prev-1);
 
               months.set(
                 c.date.slice(0,7),
@@ -551,15 +676,11 @@ jobs:
               );
             }
 
-            const monthValues=[...months.values()];
+            const mv=[...months.values()];
             const monthly=[];
 
-            // Exclude incomplete boundary months.
-            for(let i=1;i<monthValues.length-1;i++)
-              monthly.push(
-                monthValues[i]/
-                monthValues[i-1]-1
-              );
+            for(let i=1;i<mv.length-1;i++)
+              monthly.push(mv[i]/mv[i-1]-1);
 
             const final=curve.at(-1).equity;
 
@@ -568,8 +689,9 @@ jobs:
               new Date(curve[0].date)
             )/(365.25*86400000);
 
-            const annual=
-              (final/cfg.capital)**(1/years)-1;
+            const annual=(
+              (final/cfg.capital)**(1/years)-1
+            )*100;
 
             const avg=mean(daily);
 
@@ -577,16 +699,20 @@ jobs:
               daily.map(r=>(r-avg)**2)
             ));
 
-            const sharpe=sd>0 ?
-              avg/sd*Math.sqrt(252) : NaN;
+            const sharpe=sd>0?
+              avg/sd*Math.sqrt(252):0;
 
             return {
               final,
               total:(final/cfg.capital-1)*100,
-              annual:annual*100,
+              annual,
               dd:dd*100,
               sharpe,
+              calmar:dd>0?
+                annual/(dd*100):0,
               avgMonth:mean(monthly)*100,
+              worstMonth:monthly.length?
+                Math.min(...monthly)*100:NaN,
               positiveMonths:monthly.filter(
                 r=>r>0
               ).length,
@@ -594,8 +720,6 @@ jobs:
                 r=>r>=0.05
               ).length,
               months:monthly.length,
-              worstMonth:monthly.length ?
-                Math.min(...monthly)*100 : NaN,
               exposure:mean(
                 curve.map(c=>c.exposure)
               )*100,
@@ -608,27 +732,33 @@ jobs:
             };
           }
 
-          function configurations(name) {
-            const configs=[];
+          function configurations() {
+            const result=[];
 
-            const tops=
-              name==='SECTOR_ROTATION' ||
-              name==='ETF_ROTATION' ?
-              [1,3,5] : [5,10,20];
+            for(const top of [5,10,20])
+              for(const lookback of [63,126])
+                for(const exposure of [
+                  0.4,0.6,0.8,1
+                ])
+                  for(const weight of [
+                    'equal','inverse_vol'
+                  ])
+                    for(const filter of [
+                      'none','ma200','dual_ma'
+                    ])
+                      for(const riskControl of [
+                        false,true
+                      ])
+                        result.push({
+                          top,
+                          lookback,
+                          exposure,
+                          weight,
+                          filter,
+                          riskControl
+                        });
 
-            const frequencies=
-              name==='MONTHLY_ROTATION' ?
-              ['monthly'] :
-              ['weekly','monthly'];
-
-            for(const top of tops)
-              for(const lookback of [21,63,126])
-                for(const freq of frequencies)
-                  configs.push({
-                    top,lookback,freq
-                  });
-
-            return configs;
+            return result;
           }
 
           const warmup=201;
@@ -646,20 +776,20 @@ jobs:
               )
             );
 
-          function benchmark(symbol) {
+          function benchmark(symbol,cost) {
+            const a=account(cost);
             const bars=data.get(symbol);
-            const a=makeAccount();
-
             const first=bars[firstTest];
 
             if(!first)
-              throw new Error('Missing benchmark');
+              throw new Error(
+                'Missing benchmark start'
+              );
 
             buy(
               a,symbol,
               Math.floor(
-                a.cash/
-                (first.o*(1+cfg.slip)*(1+cfg.fee))
+                a.cash/(first.o*(1+cost))
               ),
               first.o
             );
@@ -669,34 +799,53 @@ jobs:
 
               if(!b)
                 throw new Error(
-                  'Benchmark missing session'
+                  'Missing benchmark bar'
                 );
 
               a.positions.get(symbol).last=b.c;
 
+              const equity=value(a);
+
               a.curve.push({
                 date:dates[i],
-                equity:value(a),
+                equity,
                 exposure:
-                  (value(a)-a.cash)/value(a)
+                  (equity-a.cash)/equity
               });
             }
 
             return metrics(a);
           }
 
-          const spy=benchmark('SPY');
-          const qqq=benchmark('QQQ');
+          const spy=benchmark(
+            'SPY',cfg.baseCost
+          );
+
+          const qqq=benchmark(
+            'QQQ',cfg.baseCost
+          );
+
+          const configs=configurations();
+
+          const strategies=[
+            'RELATIVE_STRENGTH',
+            'MARKET_REGIME'
+          ];
 
           const results=[];
 
           console.log('');
-          console.log('=== TRADING AI v0.5 ===');
-          console.log('=== ROTATION WALK FORWARD ===');
+          console.log('=== TRADING AI v0.6 ===');
+          console.log('=== RISK MANAGEMENT ENGINE ===');
 
           console.log(
             'INSTRUMENTS: '+raw.size+
             '/'+symbols.length
+          );
+
+          console.log(
+            'CONFIGURATIONS PER STRATEGY: '+
+            configs.length
           );
 
           console.log(
@@ -708,98 +857,164 @@ jobs:
             console.log('');
             console.log('STRATEGY: '+name);
 
-            const account=makeAccount();
-            const folds=[];
-            let failed=false;
+            const chosen=[];
+            const stability=[];
 
             for(let k=0;k<3;k++) {
               const from=boundaries[k];
-              const to=boundaries[k+1];
 
               const candidates=[];
 
-              for(const p of configurations(name)) {
-                const train=makeAccount();
+              for(const p of configs) {
+                const a=account(cfg.baseCost);
 
                 simulate(
-                  train,name,p,warmup,from
+                  a,name,p,warmup,from
                 );
 
-                const m=metrics(train);
+                const m=metrics(a);
 
-                if(m.trades<20 ||
-                   m.maxStale>cfg.maxMissing)
+                if(m.trades<cfg.minTrainTrades ||
+                   m.missing>0)
                   continue;
 
-                const score=m.annual-m.dd*0.5;
+                const score=
+                  m.annual-
+                  m.dd*0.75-
+                  Math.max(0,m.dd-20)*2;
 
-                candidates.push({p,score});
+                candidates.push({
+                  p,m,score
+                });
               }
 
               candidates.sort(
                 (a,b)=>b.score-a.score
               );
 
-              if(!candidates.length) {
-                failed=true;
-                console.log('NO VALID PARAMETERS');
-                break;
-              }
+              if(!candidates.length)
+                throw new Error(
+                  'No valid configurations: '+name
+                );
 
-              const best=candidates[0].p;
-              const before=value(account);
+              const best=candidates[0];
 
-              simulate(
-                account,name,best,from,to
-              );
+              chosen.push(best.p);
 
-              const after=value(account);
+              const top10=candidates.slice(0,10);
 
-              const foldReturn=
-                (after/before-1)*100;
+              stability.push({
+                valid:candidates.length,
+                annual:mean(
+                  top10.map(x=>x.m.annual)
+                ),
+                dd:mean(
+                  top10.map(x=>x.m.dd)
+                )
+              });
 
-              folds.push(foldReturn);
-
+              console.log('');
               console.log(
-                'FOLD '+(k+1)+
-                ' | '+dates[from]+
-                ' - '+dates[to-1]
-              );
-
-              console.log(
-                'TOP: '+best.top+
-                ' | LOOKBACK: '+best.lookback+
-                ' | FREQUENCY: '+best.freq
+                'TRAIN FOLD '+(k+1)
               );
 
               console.log(
-                'RETURN: '+fmt(foldReturn)+'%'+
-                ' | CAPITAL: '+fmt(after)+' USD'
+                'VALID CONFIGS: '+
+                candidates.length+
+                '/'+configs.length
+              );
+
+              console.log(
+                'BEST PARAMETERS: '+
+                JSON.stringify(best.p)
+              );
+
+              console.log(
+                'TRAIN ANNUAL: '+
+                fmt(best.m.annual)+'%'+
+                ' | DD: '+fmt(best.m.dd)+'%'+
+                ' | SHARPE: '+
+                fmt(best.m.sharpe)
+              );
+
+              console.log(
+                'TOP 10 TRAIN AVG ANNUAL: '+
+                fmt(stability[k].annual)+'%'+
+                ' | AVG DD: '+
+                fmt(stability[k].dd)+'%'
               );
             }
 
-            if(failed) continue;
+            // Same selected parameters in every
+            // cost scenario. No test optimization.
 
-            const m=metrics(account);
+            for(const cost of [
+              0.001,0.002,0.004
+            ]) {
+              const a=account(cost);
+              const folds=[];
 
-            results.push({
-              name,
-              ...m,
-              positiveFolds:
-                folds.filter(x=>x>0).length,
-              qualified:
-                m.total>0 &&
-                m.sharpe>=1 &&
+              for(let k=0;k<3;k++) {
+                const from=boundaries[k];
+                const to=boundaries[k+1];
+
+                const before=value(a);
+
+                simulate(
+                  a,name,chosen[k],from,to
+                );
+
+                const after=value(a);
+
+                folds.push(
+                  (after/before-1)*100
+                );
+              }
+
+              const m=metrics(a);
+
+              const qualified=
+                m.annual>=20 &&
                 m.dd<20 &&
+                m.sharpe>=1 &&
+                m.total>spy.total &&
+                m.total>qqq.total &&
                 m.trades>=30 &&
                 folds.every(x=>x>0) &&
-                m.missing===0
-            });
-          }
+                m.missing===0;
 
-          results.sort(
-            (a,b)=>b.total-a.total
-          );
+              results.push({
+                name,
+                cost,
+                ...m,
+                folds,
+                qualified
+              });
+
+              console.log('');
+              console.log(
+                'COST SCENARIO: '+
+                fmt(cost*100)+'% PER SIDE'
+              );
+
+              for(let k=0;k<3;k++) {
+                console.log(
+                  'TEST FOLD '+(k+1)+
+                  ' | '+dates[boundaries[k]]+
+                  ' - '+
+                  dates[boundaries[k+1]-1]+
+                  ' | RETURN: '+
+                  fmt(folds[k])+'%'
+                );
+              }
+
+              console.log(
+                'ANNUAL: '+fmt(m.annual)+'%'+
+                ' | DD: '+fmt(m.dd)+'%'+
+                ' | SHARPE: '+fmt(m.sharpe)
+              );
+            }
+          }
 
           console.log('');
           console.log('=== BENCHMARKS ===');
@@ -819,9 +1034,18 @@ jobs:
           console.log('');
           console.log('=== FINAL RANKING ===');
 
-          for(const r of results) {
+          const base=results.filter(
+            r=>r.cost===cfg.baseCost
+          ).sort(
+            (a,b)=>b.total-a.total
+          );
+
+          for(const r of base) {
             console.log('--------------------------');
-            console.log('STRATEGY: '+r.name);
+
+            console.log(
+              'STRATEGY: '+r.name
+            );
 
             console.log(
               'FINAL CAPITAL: '+
@@ -835,20 +1059,27 @@ jobs:
 
             console.log(
               'MAX DRAWDOWN: '+fmt(r.dd)+'%'+
-              ' | SHARPE: '+fmt(r.sharpe)
+              ' | SHARPE: '+fmt(r.sharpe)+
+              ' | CALMAR: '+fmt(r.calmar)
             );
 
             console.log(
               'AVG MONTH: '+fmt(r.avgMonth)+'%'+
               ' | WORST MONTH: '+
-                fmt(r.worstMonth)+'%'
+              fmt(r.worstMonth)+'%'
             );
 
             console.log(
               'POSITIVE MONTHS: '+
-                r.positiveMonths+'/'+r.months+
+              r.positiveMonths+'/'+r.months+
               ' | MONTHS >=5%: '+
-                r.targetMonths+'/'+r.months
+              r.targetMonths+'/'+r.months
+            );
+
+            console.log(
+              'POSITIVE FOLDS: '+
+              r.folds.filter(x=>x>0).length+
+              '/3'
             );
 
             console.log(
@@ -859,9 +1090,7 @@ jobs:
 
             console.log(
               'AVG EXPOSURE: '+
-                fmt(r.exposure)+'%'+
-              ' | POSITIVE FOLDS: '+
-                r.positiveFolds+'/3'
+              fmt(r.exposure)+'%'
             );
 
             console.log(
@@ -881,13 +1110,39 @@ jobs:
           }
 
           console.log('');
+          console.log('=== COST STRESS TEST ===');
+
+          for(const r of results) {
+            console.log(
+              r.name+
+              ' | COST: '+fmt(r.cost*100)+'%'+
+              ' | RETURN: '+fmt(r.total)+'%'+
+              ' | ANNUAL: '+fmt(r.annual)+'%'+
+              ' | DD: '+fmt(r.dd)+'%'+
+              ' | SHARPE: '+fmt(r.sharpe)
+            );
+          }
+
+          console.log('');
+          console.log('=== RESEARCH SUMMARY ===');
+
           console.log(
             'QUALIFIED STRATEGIES: '+
-            results.filter(r=>r.qualified).length
+            base.filter(r=>r.qualified).length
           );
 
           console.log(
-            'STRATEGIES TESTED: '+results.length+'/7'
+            'STRATEGIES TESTED: '+base.length+'/2'
+          );
+
+          console.log(
+            'CONFIGURATIONS PER STRATEGY: '+
+            configs.length
+          );
+
+          console.log(
+            'TRAINING BACKTESTS: '+
+            configs.length*strategies.length*3
           );
 
           console.log(
@@ -896,8 +1151,5 @@ jobs:
           );
 
           console.log('ORDERS SUBMITTED: 0');
-
-          if(results.length!==7)
-            process.exitCode=1;
 
           JS
