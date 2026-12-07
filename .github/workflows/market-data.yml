@@ -1,4 +1,5 @@
-name: TRADING AI - Market Data
+
+name: TRADING AI - Multi Strategy v0.3
 
 on:
   workflow_dispatch:
@@ -7,45 +8,45 @@ permissions:
   contents: read
 
 jobs:
-  market-data:
+  backtest:
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
     steps:
-      - name: Market analysis and backtest
+      - name: Multi strategy backtest
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+
         run: |
           node --input-type=module <<'JS'
+
           const symbols = [
             'NVDA', 'AAPL', 'MSFT',
             'TSLA', 'AMZN', 'GOOGL'
           ];
 
-          const config = {
-            capital: 100000,
-            risk: 0.01,
-            stop: 0.04,
-            target: 0.08,
-            fee: 0.0015,
-            maxExposure: 0.80
-          };
+          const capital = 100000;
+          const risk = 0.01;
+          const fee = 0.0015;
+          const exposure = 0.80;
 
           const headers = {
             'APCA-API-KEY-ID': process.env.ALPACA_API_KEY,
             'APCA-API-SECRET-KEY': process.env.ALPACA_SECRET_KEY
           };
 
-          const mean = values =>
-            values.reduce((a,b) => a+b, 0) / values.length;
+          const mean = a =>
+            a.reduce((s,v)=>s+v,0)/a.length;
 
           async function getBars(symbol) {
             const end = new Date();
             end.setUTCHours(0,0,0,0);
 
             const start = new Date(end);
-            start.setUTCFullYear(start.getUTCFullYear()-5);
+            start.setUTCFullYear(
+              start.getUTCFullYear()-5
+            );
 
             const params = new URLSearchParams({
               timeframe: '1Day',
@@ -63,7 +64,7 @@ jobs:
             );
 
             if (!response.ok)
-              throw new Error('HTTP ' + response.status);
+              throw new Error('HTTP '+response.status);
 
             const data = await response.json();
 
@@ -71,210 +72,383 @@ jobs:
               throw new Error('Incomplete history');
 
             const bars = (data.bars || [])
-              .sort((a,b) => a.t.localeCompare(b.t));
+              .sort((a,b)=>a.t.localeCompare(b.t));
 
-            if (bars.length < 250)
-              throw new Error('Insufficient data');
+            if (bars.length < 800)
+              throw new Error('Insufficient history');
 
-            for (const b of bars) {
-              if (![b.o,b.h,b.l,b.c,b.v].every(Number.isFinite)
-                  || b.l <= 0 || b.v < 0
-                  || b.h < Math.max(b.o,b.c,b.l)
-                  || b.l > Math.min(b.o,b.c))
-                throw new Error('Invalid OHLCV data');
+            for (let i=0;i<bars.length;i++) {
+              const b = bars[i];
+
+              if (![b.o,b.h,b.l,b.c,b.v]
+                  .every(Number.isFinite)
+                  || b.l<=0 || b.v<0
+                  || b.h<Math.max(b.o,b.c,b.l)
+                  || b.l>Math.min(b.o,b.c)
+                  || (i>0 && b.t===bars[i-1].t))
+                throw new Error('Invalid OHLCV');
             }
 
             return bars;
           }
 
-          function signal(bars, i) {
-            if (i < 200) return false;
+          function indicators(bars) {
+            let ema12 = bars[0].c;
+            let ema26 = bars[0].c;
+            let macdSignal = 0;
 
-            const close = bars[i].c;
-            const ma50 = mean(
-              bars.slice(i-49,i+1).map(b=>b.c)
-            );
-            const ma200 = mean(
-              bars.slice(i-199,i+1).map(b=>b.c)
-            );
+            return bars.map((b,i)=>{
+              ema12 += (b.c-ema12)*2/13;
+              ema26 += (b.c-ema26)*2/27;
 
-            const previous = bars.slice(i-20,i);
-            const high20 = Math.max(...previous.map(b=>b.h));
-            const volume20 = mean(previous.map(b=>b.v));
+              const macd = ema12-ema26;
+              macdSignal += (macd-macdSignal)*2/10;
 
-            return close > ma50 &&
-                   close > ma200 &&
-                   close > high20 &&
-                   bars[i].v > volume20;
+              if (i<200) return null;
+
+              const ma = n => mean(
+                bars.slice(i-n+1,i+1).map(x=>x.c)
+              );
+
+              const prev20 = bars.slice(i-20,i);
+
+              const high20 = Math.max(
+                ...prev20.map(x=>x.h)
+              );
+
+              let gains=0, losses=0, tr=0;
+
+              for(let j=i-13;j<=i;j++) {
+                const d=bars[j].c-bars[j-1].c;
+
+                gains+=Math.max(d,0);
+                losses+=Math.max(-d,0);
+
+                tr+=Math.max(
+                  bars[j].h-bars[j].l,
+                  Math.abs(bars[j].h-bars[j-1].c),
+                  Math.abs(bars[j].l-bars[j-1].c)
+                );
+              }
+
+              const rsi = losses===0 ?
+                (gains===0 ? 50 : 100) :
+                100-100/(1+gains/losses);
+
+              const ma20=ma(20);
+
+              const sd20=Math.sqrt(mean(
+                bars.slice(i-19,i+1)
+                  .map(x=>(x.c-ma20)**2)
+              ));
+
+              return {
+                close:b.c,
+                ma20,
+                ma50:ma(50),
+                ma200:ma(200),
+                high20,
+                volume:b.v,
+                volume20:mean(prev20.map(x=>x.v)),
+                momentum:b.c/bars[i-20].c-1,
+                rsi,
+                atr:tr/14,
+                sd20,
+                macd,
+                macdSignal
+              };
+            });
           }
 
-          function backtest(bars) {
-            let cash = config.capital;
-            let position = null;
-            let peak = cash;
-            let drawdown = 0;
-            let trades = 0;
-            let wins = 0;
-            let equity = cash;
-            let grossProfit = 0;
-            let grossLoss = 0;
+          const strategies = {
+            BREAKOUT: (x,p) =>
+              x.close>x.ma50 &&
+              x.close>x.ma200 &&
+              x.close>x.high20 &&
+              x.volume>x.volume20,
 
-            const monthly = {};
-            let pending = false;
+            TREND: (x,p) =>
+              x.ma20>x.ma50 &&
+              p.ma20<=p.ma50 &&
+              x.close>x.ma200,
+
+            MOMENTUM: (x,p) =>
+              x.momentum>0.05 &&
+              p.momentum<=0.05 &&
+              x.close>x.ma200,
+
+            PULLBACK: (x,p) =>
+              x.close>x.ma200 &&
+              x.ma50>x.ma200 &&
+              p.close<p.ma20 &&
+              x.close>x.ma20,
+
+            MEAN_REVERSION: (x,p) =>
+              x.close<x.ma20-2*x.sd20,
+
+            RSI: (x,p) =>
+              p.rsi<30 && x.rsi>=30,
+
+            MACD: (x,p) =>
+              x.macd>x.macdSignal &&
+              p.macd<=p.macdSignal &&
+              x.close>x.ma200
+          };
+
+          function backtest(bars,ind,fn,start,end,mult,rr) {
+            let cash=capital;
+            let position=null;
+            let pending=null;
+            let equity=capital;
+            let peak=capital;
+            let dd=0;
+            let trades=0;
+            let wins=0;
+            let gp=0;
+            let gl=0;
+            const monthly={};
 
             function exit(price) {
-              const proceeds =
-                position.qty * price * (1-config.fee);
+              const proceeds=
+                position.qty*price*(1-fee);
 
-              const profit = proceeds-position.cost;
+              const profit=proceeds-position.cost;
 
-              cash += proceeds;
+              cash+=proceeds;
               trades++;
 
-              if (profit > 0) {
+              if(profit>0) {
                 wins++;
-                grossProfit += profit;
+                gp+=profit;
               } else {
-                grossLoss += Math.abs(profit);
+                gl+=Math.abs(profit);
               }
 
-              position = null;
+              position=null;
             }
 
-            for (let i=200; i<bars.length; i++) {
-              const b = bars[i];
+            for(let i=start;i<end;i++) {
+              const b=bars[i];
 
-              if (pending && !position) {
-                const entry = b.o;
+              if(pending && !position) {
+                const entry=b.o;
+                const distance=pending*mult;
+                const stop=entry-distance;
 
-                const qty = Math.floor(Math.min(
-                  cash*config.risk /
-                    (entry*(config.stop +
-                    config.fee*(2-config.stop))),
-                  cash*config.maxExposure /
-                    (entry*(1+config.fee))
-                ));
+                if(stop>0 && distance>0) {
+                  const unitRisk=distance+
+                    fee*(entry+stop);
 
-                if (qty > 0) {
-                  const cost = qty*entry*(1+config.fee);
-                  cash -= cost;
+                  const qty=Math.floor(Math.min(
+                    cash*risk/unitRisk,
+                    cash*exposure/(entry*(1+fee))
+                  ));
 
-                  position = {
-                    qty,
-                    cost,
-                    stop: entry*(1-config.stop),
-                    target: entry*(1+config.target)
-                  };
+                  if(qty>0) {
+                    const cost=qty*entry*(1+fee);
+
+                    cash-=cost;
+
+                    position={
+                      qty,
+                      cost,
+                      stop,
+                      target:entry+distance*rr
+                    };
+                  }
                 }
               }
 
-              pending = false;
+              pending=null;
 
-              if (position) {
-                if (b.o <= position.stop) {
+              if(position) {
+                if(b.o<=position.stop)
                   exit(b.o);
-                } else if (b.o >= position.target) {
+                else if(b.o>=position.target)
                   exit(position.target);
-                } else if (b.l <= position.stop) {
+                else if(b.l<=position.stop)
                   exit(position.stop);
-                } else if (b.h >= position.target) {
+                else if(b.h>=position.target)
                   exit(position.target);
-                }
               }
 
-              if (position && i === bars.length-1)
+              if(position && i===end-1)
                 exit(b.c);
 
-              equity = cash + (position ?
-                position.qty*b.c*(1-config.fee) : 0);
+              equity=cash+(position ?
+                position.qty*b.c*(1-fee):0);
 
-              peak = Math.max(peak,equity);
-              drawdown = Math.max(
-                drawdown,(peak-equity)/peak
-              );
+              peak=Math.max(peak,equity);
+              dd=Math.max(dd,(peak-equity)/peak);
 
-              monthly[b.t.slice(0,7)] = equity;
+              monthly[b.t.slice(0,7)]=equity;
 
-              if (!position && signal(bars,i))
-                pending = true;
+              if(!position && ind[i] && ind[i-1]
+                 && fn(ind[i],ind[i-1]))
+                pending=ind[i].atr;
             }
 
-            const months = Object.keys(monthly).sort();
-            const returns = [];
+            const months=Object.keys(monthly).sort();
+            const returns=[];
 
-            for (let i=1;i<months.length;i++) {
+            for(let i=1;i<months.length-1;i++)
               returns.push(
-                monthly[months[i]] /
-                monthly[months[i-1]] - 1
+                monthly[months[i]]/
+                monthly[months[i-1]]-1
               );
-            }
 
-            // Exclude the potentially incomplete final month.
-            returns.pop();
-
-            const years = (
-              new Date(bars.at(-1).t) -
-              new Date(bars[200].t)
-            ) / (365.25*86400000);
+            const years=(
+              new Date(bars[end-1].t)-
+              new Date(bars[start].t)
+            )/(365.25*86400000);
 
             return {
-              capital: equity,
-              totalReturn: (equity/config.capital-1)*100,
-              annualReturn:
-                (Math.pow(equity/config.capital,1/years)-1)*100,
-              drawdown: drawdown*100,
+              total:(equity/capital-1)*100,
+              annual:(
+                (equity/capital)**(1/years)-1
+              )*100,
+              dd:dd*100,
               trades,
-              winRate: trades ? wins/trades*100 : 0,
-              profitFactor: grossLoss ?
-                grossProfit/grossLoss : null,
-              avgMonth: returns.length ?
-                mean(returns)*100 : null,
-              positiveMonths: returns.filter(r=>r>0).length,
-              targetMonths: returns.filter(r=>r>=0.05).length,
-              months: returns.length,
-              buyHold:
-                (bars.at(-1).c*(1-config.fee) /
-                (bars[200].o*(1+config.fee))-1)*100
+              winRate:trades?wins/trades*100:0,
+              pf:gl?gp/gl:null,
+              avgMonth:returns.length?
+                mean(returns)*100:null,
+              targetMonths:
+                returns.filter(x=>x>=0.05).length,
+              months:returns.length
             };
           }
 
-          const results = [];
-          const fmt = n =>
-            n === null ? 'N/A' : n.toFixed(2);
+          const datasets=[];
 
-          for (const symbol of symbols) {
-            try {
-              const bars = await getBars(symbol);
-              const r = backtest(bars);
-              results.push({symbol,...r});
-            } catch (error) {
-              console.error(symbol + ': ' + error.message);
+          for(const symbol of symbols) {
+            const bars=await getBars(symbol);
+
+            datasets.push({
+              symbol,
+              bars,
+              ind:indicators(bars),
+              split:201+Math.floor(
+                (bars.length-201)*0.70
+              )
+            });
+
+            console.log(
+              symbol+' DATA OK: '+bars.length
+            );
+          }
+
+          const results=[];
+
+          for(const [name,fn] of
+              Object.entries(strategies)) {
+
+            const candidates=[];
+
+            for(const mult of [1.5,2,3]) {
+              for(const rr of [1.5,2,3]) {
+
+                const train=datasets.map(d=>
+                  backtest(
+                    d.bars,d.ind,fn,
+                    201,d.split,mult,rr
+                  )
+                );
+
+                const trades=train.reduce(
+                  (s,r)=>s+r.trades,0
+                );
+
+                const score=mean(
+                  train.map(r=>r.annual-r.dd*0.5)
+                );
+
+                candidates.push({
+                  mult,rr,trades,score
+                });
+              }
+            }
+
+            const eligible=candidates
+              .filter(x=>x.trades>=30)
+              .sort((a,b)=>b.score-a.score);
+
+            if(!eligible.length) {
+              console.log(name+' SKIPPED: low sample');
+              continue;
+            }
+
+            const best=eligible[0];
+
+            const test=datasets.map(d=>({
+              symbol:d.symbol,
+              ...backtest(
+                d.bars,d.ind,fn,
+                d.split,d.bars.length,
+                best.mult,best.rr
+              ),
+              buyHold:(
+                d.bars.at(-1).c*(1-fee)/
+                (d.bars[d.split].o*(1+fee))-1
+              )*100
+            }));
+
+            results.push({
+              name,
+              best,
+              test,
+              annual:mean(test.map(r=>r.annual)),
+              total:mean(test.map(r=>r.total)),
+              dd:mean(test.map(r=>r.dd)),
+              trades:test.reduce(
+                (s,r)=>s+r.trades,0
+              )
+            });
+          }
+
+          const fmt=n=>
+            n===null?'N/A':n.toFixed(2);
+
+          console.log('');
+          console.log('=== TRADING AI v0.3 ===');
+          console.log('=== OUT OF SAMPLE RESULTS ===');
+          console.log('TRAIN 70% / TEST 30%');
+          console.log('CAPITAL: 100000 USD PER STOCK');
+
+          for(const r of results) {
+            console.log('--------------------------');
+            console.log('STRATEGY: '+r.name);
+            console.log('ATR MULTIPLIER: '+r.best.mult);
+            console.log('REWARD/RISK: '+r.best.rr);
+            console.log('TRAIN TRADES: '+r.best.trades);
+            console.log('AVG TOTAL: '+fmt(r.total)+'%');
+            console.log('AVG ANNUAL: '+fmt(r.annual)+'%');
+            console.log('AVG DRAWDOWN: '+fmt(r.dd)+'%');
+            console.log('TEST TRADES: '+r.trades);
+
+            for(const t of r.test) {
+              console.log(
+                t.symbol+
+                ' | Return: '+fmt(t.total)+'%'+
+                ' | Annual: '+fmt(t.annual)+'%'+
+                ' | DD: '+fmt(t.dd)+'%'+
+                ' | Trades: '+t.trades+
+                ' | Win: '+fmt(t.winRate)+'%'+
+                ' | PF: '+fmt(t.pf)+
+                ' | Avg month: '+fmt(t.avgMonth)+'%'+
+                ' | Months >=5%: '+t.targetMonths+
+                '/'+t.months+
+                ' | BuyHold: '+fmt(t.buyHold)+'%'
+              );
             }
           }
 
-          results.sort((a,b)=>b.totalReturn-a.totalReturn);
+          console.log('==========================');
+          console.log(
+            'STRATEGIES TESTED: '+results.length+'/7'
+          );
 
-          console.log('=== TRADING AI v0.2 ===');
-          console.log('=== BACKTEST RESULTS ===');
+          if(!results.length)
+            process.exitCode=1;
 
-          for (const r of results) {
-            console.log('------------------------------');
-            console.log('SYMBOL: '+r.symbol);
-            console.log('FINAL CAPITAL: '+fmt(r.capital)+' USD');
-            console.log('TOTAL RETURN: '+fmt(r.totalReturn)+'%');
-            console.log('ANNUAL RETURN: '+fmt(r.annualReturn)+'%');
-            console.log('AVG MONTH: '+fmt(r.avgMonth)+'%');
-            console.log('MAX DRAWDOWN: '+fmt(r.drawdown)+'%');
-            console.log('TRADES: '+r.trades);
-            console.log('WIN RATE: '+fmt(r.winRate)+'%');
-            console.log('PROFIT FACTOR: '+fmt(r.profitFactor));
-            console.log('POSITIVE MONTHS: '+r.positiveMonths+'/'+r.months);
-            console.log('MONTHS ABOVE 5%: '+r.targetMonths+'/'+r.months);
-            console.log('BUY AND HOLD: '+fmt(r.buyHold)+'%');
-          }
-
-          console.log('SUCCESS: '+results.length+'/'+symbols.length);
-
-          if (results.length !== symbols.length)
-            process.exitCode = 1;
           JS
