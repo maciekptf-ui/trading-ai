@@ -1,0 +1,110 @@
+name: TRADING AI - Virtual Portfolio v1.0
+"on":
+  workflow_dispatch:
+    inputs:
+      initialize:
+        description: 'First activation ONLY (leave unchecked for normal runs)'
+        type: boolean
+        required: false
+        default: false
+  schedule:
+    - cron: '30 22 * * 1-5'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: trading-ai-scanner
+  cancel-in-progress: false
+jobs:
+  portfolio:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: "Restore latest successful checkpoint"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INITIALIZE: ${{ inputs.initialize || false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_RUN_ATTEMPT" = 1 || { echo 'Start a new run instead of rerunning'; exit 1; }
+          prior=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/market-data.yml/runs?branch=main&status=success&per_page=1")
+          id=$(jq -r '.workflow_runs[0].id // empty' <<< "$prior")
+          name=$(jq -r '.workflow_runs[0].name // empty' <<< "$prior")
+          count=0
+          if [ -n "$id" ]; then
+            count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/artifacts" --jq '[.artifacts[] | select(.name == "trading-ai-private-state")] | length')
+          fi
+          if [ "$INITIALIZE" = true ]; then
+            if [ "$count" != 0 ] || [ "$name" = 'TRADING AI - Virtual Portfolio v1.0' ]; then
+              echo 'Refusing to overwrite an existing portfolio'; exit 1
+            fi
+            # Only permit first activation following a known legacy run or empty history.
+            if [ -n "$id" ] && [[ "$name" != 'TRADING AI - Live Scanner v0.8.1' && "$name" != 'TRADING AI - Live Scanner v0.8' && "$name" != 'TRADING AI - Robustness v0.7' ]]; then
+              echo 'Unexpected previous run; verify history before initializing'; exit 1
+            fi
+            echo 'First activation requested'
+          else
+            if [ -z "$id" ] || [ "$count" != 1 ]; then
+              echo 'Latest successful checkpoint unavailable. Do not initialize again if a portfolio exists.'; exit 1
+            fi
+            gh run download "$id" --repo "$GITHUB_REPOSITORY" --name trading-ai-private-state --dir previous
+            test -s previous/portfolio.enc.json
+            echo 'Checkpoint downloaded'
+          fi
+      - name: "Simulate virtual portfolio and scan market"
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
+          PORTFOLIO_PASSWORD: ${{ secrets.PORTFOLIO_PASSWORD }}
+          INITIALIZE: ${{ inputs.initialize || false }}
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs/promises';
+          import crypto from 'node:crypto';
+          const cfg={capital:100000,exposure:0.6,top:5,lookback:126,sectorLimit:0.4,cost:0.002};
+          const groups={TECHNOLOGY:'NVDA AAPL MSFT AMD AVGO INTC QCOM MU AMAT LRCX KLAC TXN ADI ARM ORCL CRM ADBE NOW IBM CSCO PANW CRWD FTNT PLTR SNOW DDOG NET SHOP',COMMUNICATION:'GOOGL META NFLX DIS CMCSA SPOT ROKU',CONSUMER:'TSLA AMZN UBER ABNB WMT COST TGT HD LOW MCD SBUX NKE',FINANCE:'JPM BAC WFC GS MS C SCHW BLK V MA AXP PYPL COF USB PNC',ENERGY:'XOM CVX COP SLB EOG OXY MPC VLO',INDUSTRIAL:'CAT DE GE HON RTX LMT NOC GD UPS FDX UNP CSX NSC',HEALTHCARE:'LLY UNH JNJ ABBV MRK PFE AMGN GILD BMY CVS TMO DHR ISRG',STAPLES:'KO PEP PG CL MDLZ PM MO',UTILITIES:'NEE DUK SO'};
+          const sectors=new Map(Object.entries(groups).flatMap(([g,s])=>s.split(' ').map(x=>[x,g])));
+          const bench={SPY_60:['SPY',.6],QQQ_60:['QQQ',.6],SPY_100:['SPY',1],QQQ_100:['QQQ',1]};
+          const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+          const check=(ok,msg)=>{if(!ok)throw Error(msg)};
+          const validPrice=x=>Number.isFinite(x)&&x>0;
+          const headers={'APCA-API-KEY-ID':process.env.ALPACA_API_KEY,'APCA-API-SECRET-KEY':process.env.ALPACA_SECRET_KEY};
+          const paper='https://paper-api.alpaca.markets',market='https://data.alpaca.markets';
+          const password=process.env.PORTFOLIO_PASSWORD;
+          function encrypt(obj){const salt=crypto.randomBytes(16),iv=crypto.randomBytes(12),key=crypto.pbkdf2Sync(password,salt,310000,32,'sha256');const c=crypto.createCipheriv('aes-256-gcm',key,iv);const payload=Buffer.concat([c.update(JSON.stringify(obj),'utf8'),c.final(),c.getAuthTag()]);return {format:'TRADING-AI-ENC-1',iterations:310000,salt:salt.toString('base64'),iv:iv.toString('base64'),ciphertext:payload.toString('base64')};}
+          function decrypt(e){check(e.format==='TRADING-AI-ENC-1'&&e.iterations===310000,'Unknown encrypted format');const salt=Buffer.from(e.salt,'base64'),iv=Buffer.from(e.iv,'base64'),p=Buffer.from(e.ciphertext,'base64');check(salt.length===16&&iv.length===12&&p.length>16,'Invalid encrypted state');const key=crypto.pbkdf2Sync(password,salt,310000,32,'sha256'),d=crypto.createDecipheriv('aes-256-gcm',key,iv);d.setAuthTag(p.subarray(-16));return JSON.parse(Buffer.concat([d.update(p.subarray(0,-16)),d.final()]).toString('utf8'));}
+          async function api(base,path,params){for(let i=0;i<4;i++){const r=await fetch(base+path+'?'+new URLSearchParams(params),{headers,signal:AbortSignal.timeout(30000)});if(r.ok)return r.json();if(r.status!==429&&r.status<500)throw Error('API HTTP '+r.status);await sleep(3000*(i+1));}throw Error('API retries exhausted');}
+          const dateNY=t=>new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(t);
+          const timeNY=t=>new Intl.DateTimeFormat('en-GB',{timeZone:'America/New_York',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(t);
+          const beforeOpen=(t,s)=>dateNY(t)<s.date||(dateNY(t)===s.date&&timeNY(t)<s.open);
+          function feature(map,dates){const a=dates.map(d=>map.get(d));if(a.some(b=>!b||!validPrice(b.c)))return null;const c=a.map(b=>b.c),r=c.slice(-21).map((v,i)=>Math.log(v/c[c.length-22+i])),avg=r.reduce((s,v)=>s+v,0)/r.length;return {momentum:c.at(-1)/c.at(-127)-1,vol:Math.max(.01,Math.sqrt(r.reduce((s,v)=>s+(v-avg)**2,0)/r.length*252))};}
+          function select(ranked){const selected=[],counts={};for(const x of ranked){if(!x.eligible||(counts[x.sector]||0)>=2)continue;selected.push(x);counts[x.sector]=(counts[x.sector]||0)+1;if(selected.length===5)break;}const sum=selected.reduce((s,x)=>s+1/x.vol,0),used={};return selected.map(x=>{const w=Math.max(0,Math.min((1/x.vol)/sum*selected.length/5,.4-(used[x.sector]||0),.3));used[x.sector]=(used[x.sector]||0)+w;return {symbol:x.symbol,sector:x.sector,targetWeight:cfg.exposure*w};});}
+          const account=()=>({cash:cfg.capital,positions:{},costs:0,turnover:0});
+          const equity=a=>a.cash+Object.values(a.positions).reduce((s,v)=>s+v,0);
+          function fresh(session,now){return {schema:1,strategy:'BALANCED-126-5-60',activatedAt:now.toISOString(),lastSession:session,started:false,pending:null,portfolio:account(),benchmarks:Object.fromEntries(Object.keys(bench).map(k=>[k,account()])),history:[{date:session,equity:cfg.capital,cash:cfg.capital,exposure:0,drawdown:0,benchmarks:Object.fromEntries(Object.keys(bench).map(k=>[k,cfg.capital]))}],transactions:[],events:[]};}
+          function validateState(s){check(s?.schema===1&&s.strategy==='BALANCED-126-5-60'&&Array.isArray(s.history)&&s.history.length&&s.history.at(-1).date===s.lastSession&&Array.isArray(s.transactions)&&Array.isArray(s.events)&&typeof s.started==='boolean','Invalid saved state');for(const a of [s.portfolio,...Object.keys(bench).map(k=>s.benchmarks?.[k])]){check(a&&Number.isFinite(a.cash)&&a.cash>=-1e-6&&a.positions&&Number.isFinite(a.costs)&&a.costs>=0&&Number.isFinite(a.turnover)&&a.turnover>=0,'Invalid account');for(const [sym,v] of Object.entries(a.positions))check((sectors.has(sym)||sym==='SPY'||sym==='QQQ')&&Number.isFinite(v)&&v>0,'Invalid holding');}if(s.pending){check(s.pending.execute>s.lastSession&&s.pending.sourceSession===s.lastSession&&Array.isArray(s.pending.targets)&&s.pending.targets.length<=5,'Invalid pending signal');let sum=0;const seen=new Set();for(const t of s.pending.targets){check(sectors.has(t.symbol)&&!seen.has(t.symbol)&&Number.isFinite(t.targetWeight)&&t.targetWeight>=0&&t.targetWeight<=.18+1e-9,'Invalid pending target');seen.add(t.symbol);sum+=t.targetWeight;}check(sum<=.6+1e-9,'Invalid exposure');}return s;}
+          function mark(a,maps,prev,date,phase){for(const [sym,v] of Object.entries(a.positions)){const b=maps.get(sym)?.get(date),p=maps.get(sym)?.get(prev);check(b&&validPrice(b.o)&&validPrice(b.c)&&p&&validPrice(p.c),'Missing held quote: '+sym+' '+date);a.positions[sym]=v*(phase==='open'?b.o/p.c:b.c/b.o);}}
+          function rebalance(a,targets,maps,date,ledger){const total=equity(a),wanted=new Map(targets.map(t=>[t.symbol,t.targetWeight*total]));for(const sym of new Set([...Object.keys(a.positions),...wanted.keys()])){const b=maps.get(sym)?.get(date);check(b&&validPrice(b.o)&&validPrice(b.c),'Missing rebalance quote: '+sym+' '+date);}
+          function trade(sym,side,gross){if(gross<1e-8)return;const fee=gross*cfg.cost;a.costs+=fee;a.turnover+=gross;if(side==='SELL'){a.cash+=gross-fee;a.positions[sym]-=gross;if(a.positions[sym]<1e-8)delete a.positions[sym];}else{a.cash-=gross+fee;a.positions[sym]=(a.positions[sym]||0)+gross;}if(ledger)ledger.push({date,symbol:sym,side,notional:gross,cost:fee,method:'MODEL_OPEN'});}
+          for(const [sym,v] of Object.entries(a.positions)){const diff=v-(wanted.get(sym)||0);if(diff>0)trade(sym,'SELL',diff);}const buys=[...wanted].map(([sym,v])=>[sym,Math.max(0,v-(a.positions[sym]||0))]);const sum=buys.reduce((s,[,v])=>s+v,0),scale=sum>0?Math.min(1,Math.max(0,a.cash)/(sum*(1+cfg.cost))):0;for(const [sym,v] of buys)trade(sym,'BUY',v*scale);check(a.cash>=-1e-6,'Negative cash');a.cash=Math.max(0,a.cash);}
+          function advance(s,calendar,maps){const i0=calendar.findIndex(x=>x.date===s.lastSession);check(i0>=0,'Checkpoint outside available calendar');for(let i=i0+1;i<calendar.length;i++){const prev=calendar[i-1].date,day=calendar[i],date=day.date;const accounts=[s.portfolio,...Object.values(s.benchmarks)];for(const a of accounts)mark(a,maps,prev,date,'open');if(s.pending){check(s.pending.execute>=date,'Overdue pending signal');if(s.pending.execute===date){check(beforeOpen(new Date(s.pending.generatedAt),day),'Signal recorded after market opening');rebalance(s.portfolio,s.pending.targets,maps,date,s.transactions);for(const [k,[symbol,targetWeight]] of Object.entries(bench))rebalance(s.benchmarks[k],[{symbol,targetWeight}],maps,date,null);s.events.push({date,type:s.started?'MONTHLY_REBALANCE':'INITIAL_ENTRY',signalSession:s.pending.sourceSession});s.started=true;s.pending=null;}}else if(s.started&&date.slice(0,7)!==prev.slice(0,7)){s.events.push({date,type:'MISSED_MONTHLY_SIGNAL'});}for(const a of accounts)mark(a,maps,prev,date,'close');const v=equity(s.portfolio),peak=Math.max(v,...s.history.map(x=>x.equity));check(validPrice(v),'Invalid equity');s.history.push({date,equity:v,cash:s.portfolio.cash,exposure:1-s.portfolio.cash/v,drawdown:1-v/peak,benchmarks:Object.fromEntries(Object.entries(s.benchmarks).map(([k,a])=>[k,equity(a)]))});s.lastSession=date;}}
+          function schedule(s,latest,next,targets,now,allow){if(s.pending)return;if(!allow||!beforeOpen(new Date(now.getTime()+15*60000),next))return;if(!s.started||latest.slice(0,7)!==next.date.slice(0,7))s.pending={sourceSession:latest,execute:next.date,generatedAt:now.toISOString(),targets};}
+          async function main(){check(password&&password.length>=24,'Set PORTFOLIO_PASSWORD (at least 24 characters)');check(process.env.GITHUB_RUN_ATTEMPT==='1','Use a new workflow run instead of rerunning old runs');const now=new Date(),today=dateNY(now),start=new Date(now.getTime()-550*86400000).toISOString().slice(0,10),end=new Date(now.getTime()+40*86400000).toISOString().slice(0,10);const calendar=(await api(paper,'/v2/calendar',{start,end})).sort((a,b)=>a.date.localeCompare(b.date));const completed=calendar.filter(x=>x.date<today||(x.date===today&&timeNY(now)>=x.close));check(completed.length>=201,'Insufficient calendar');const latest=completed.at(-1).date,next=calendar.find(x=>x.date>latest);check(next,'Next session unavailable');const sessions=completed.slice(-200),dates=sessions.map(x=>x.date);let s;const init=process.env.INITIALIZE==='true';if(init){s=fresh(latest,now);}else{s=validateState(decrypt(JSON.parse(await fs.readFile('previous/portfolio.enc.json','utf8'))).state);check(s.lastSession<=latest,'Checkpoint newer than market session');}
+          const maps=new Map();async function bars(symbol,adjustment){let token;const out=[];do{const p={timeframe:'1Day',start:dates[0]+'T00:00:00Z',end:new Date(new Date(latest+'T00:00:00Z').getTime()+86400000).toISOString(),feed:'iex',adjustment,limit:10000};if(token)p.page_token=token;const d=await api(market,'/v2/stocks/'+symbol+'/bars',p);out.push(...(d.bars||[]));token=d.next_page_token;}while(token);const map=new Map();for(const b of out){const date=b.t.slice(0,10);check(!map.has(date),'Duplicate bar: '+symbol);check(validPrice(b.o)&&validPrice(b.c),'Invalid bar: '+symbol);map.set(date,b);}return map;}
+          for(const sym of ['SPY','QQQ',...sectors.keys()]){maps.set(sym,await bars(sym,'all'));await sleep(350);}const spy=feature(maps.get('SPY'),dates);check(spy&&feature(maps.get('QQQ'),dates),'Incomplete benchmark history');const ranked=[],excluded=[];for(const [symbol,sector] of sectors){const f=feature(maps.get(symbol),dates);if(!f)excluded.push({symbol,reason:'Incomplete 200-session history'});else ranked.push({symbol,sector,...f,score:f.momentum-spy.momentum,eligible:f.momentum>0&&f.momentum>spy.momentum});}check(ranked.length>=Math.ceil(sectors.size*.9),'Insufficient ranking coverage');ranked.sort((a,b)=>b.score-a.score||a.symbol.localeCompare(b.symbol));const targets=select(ranked);
+          advance(s,sessions,maps);const signalTime=new Date();const allow=!init||dateNY(now)===latest;schedule(s,latest,next,targets,signalTime,allow);validateState(s);
+          let cash=cfg.capital;const preview=[];for(const t of targets){const raw=(await bars(t.symbol,'raw')).get(latest);check(raw&&validPrice(raw.c),'Missing raw reference');const n=Math.floor(cfg.capital*t.targetWeight/(raw.c*(1+cfg.cost))),gross=n*raw.c;cash-=gross*(1+cfg.cost);preview.push({...t,referencePrice:raw.c,estimatedShares:n,estimatedNotional:gross});}
+          const signals={version:'0.8.1',generatedAt:signalTime.toISOString(),session:latest,nextSession:next.date,mode:latest.slice(0,7)!==next.date.slice(0,7)?'MONTHLY_TARGET':'PREVIEW_ONLY',config:cfg,spyMomentum:spy.momentum,universe:sectors.size,ranked,excluded,targets:preview,estimatedCash:cash,ordersSubmitted:0,notes:'Hypothetical cash account; separate from forward model.'};await fs.mkdir('output',{recursive:true});await fs.writeFile('output/portfolio.enc.json',JSON.stringify(encrypt({version:'1.0',state:s,signals}),null,2));console.log('=== TRADING AI v1.0 ===');console.log('SESSION:',latest,'NEXT:',next.date);console.log('RANKED:',ranked.length,'EXCLUDED:',excluded.length);console.log('STATE:',init?'INITIALIZED':'RESTORED','HISTORY SESSIONS:',s.history.length);console.log('PENDING:',s.pending?'YES':'NO','MODEL TRADES:',s.transactions.length);console.log('ORDERS SUBMITTED: 0');console.log('ENCRYPTED CHECKPOINT READY');}
+          if(process.env.TRADING_SELF_TEST==='1'){
+           const days=[{date:'2026-12-07',open:'09:30'},{date:'2026-12-08',open:'09:30'},{date:'2026-12-09',open:'09:30'}];const maps=new Map(['NVDA','SPY','QQQ'].map(sym=>[sym,new Map(days.map((d,i)=>[d.date,{o:100+i*10,c:105+i*10}]))]));let s=fresh(days[0].date,new Date('2026-12-07T22:00:00Z'));schedule(s,days[0].date,days[1],[{symbol:'NVDA',targetWeight:.18}],new Date('2026-12-07T22:00:00Z'),true);advance(s,days.slice(0,2),maps);check(s.started&&s.transactions.length===1&&s.portfolio.cash<100000&&s.lastSession===days[1].date,'Entry failed');const saved=encrypt({state:s});s=validateState(decrypt(saved).state);const prior=equity(s.portfolio);advance(s,days,maps);check(s.transactions.length===1&&equity(s.portfolio)>prior&&s.history.length===3,'Continuation failed');advance(s,days,maps);check(s.history.length===3,'Duplicate session');let failed=false;try{const bad=structuredClone(s);bad.lastSession=days[1].date;bad.history.pop();maps.get('NVDA').delete(days[2].date);advance(bad,days,maps);}catch{failed=true;}check(failed,'Missing quote should stop');console.log('SELF TEST PASS');
+          }else await main();
+          JS
+      - name: "Save encrypted checkpoint"
+        uses: actions/upload-artifact@v4
+        with:
+          name: trading-ai-private-state
+          path: output/portfolio.enc.json
+          if-no-files-found: error
+          retention-days: 90
