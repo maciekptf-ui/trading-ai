@@ -1,0 +1,76 @@
+name: TRADING AI - Market Data
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  market-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Test market data
+        run: |
+          node --input-type=module <<'JS'
+          const symbols = [
+            'NVDA',
+            'AAPL',
+            'MSFT',
+            'TSLA',
+            'NOVO-B.CO',
+            'ASML.AS'
+          ];
+
+          let success = 0;
+
+          for (const symbol of symbols) {
+            try {
+              const url =
+                'https://query1.finance.yahoo.com/v8/finance/chart/' +
+                encodeURIComponent(symbol) +
+                '?range=5y&interval=1d';
+
+              const response = await fetch(url, {
+                headers: {
+                  'User-Agent': 'Mozilla/5.0'
+                },
+                signal: AbortSignal.timeout(20000)
+              });
+
+              if (!response.ok) {
+                throw new Error('HTTP ' + response.status);
+              }
+
+              const data = await response.json();
+              const result = data.chart?.result?.[0];
+
+              if (!result?.timestamp?.length) {
+                throw new Error('No historical data');
+              }
+
+              console.log(JSON.stringify({
+                symbol: symbol,
+                currency: result.meta.currency,
+                price: result.meta.regularMarketPrice,
+                sessions: result.timestamp.length,
+                status: 'OK'
+              }));
+
+              success++;
+
+            } catch (error) {
+              console.error(symbol + ': ' + error.message);
+            }
+
+            await new Promise(r => setTimeout(r, 1000));
+          }
+
+          console.log('SUCCESS: ' + success + '/' + symbols.length);
+
+          if (success !== symbols.length) {
+            process.exitCode = 1;
+          }
+          JS
