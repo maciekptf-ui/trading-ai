@@ -1,4 +1,4 @@
-name: TRADING AI - Portfolio v0.4.1
+name: TRADING AI - Rotation v0.5
 
 on:
   workflow_dispatch:
@@ -7,19 +7,19 @@ permissions:
   contents: read
 
 jobs:
-  portfolio:
+  rotation:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     steps:
-      - name: Portfolio backtest
+      - name: Rotation strategy research
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
         run: |
           node --input-type=module <<'JS'
 
-          const symbols = `
+          const stocks = `
           NVDA AAPL MSFT TSLA AMZN GOOGL META AMD AVGO
           INTC QCOM MU AMAT LRCX KLAC TXN ADI ARM
           ORCL CRM ADBE NOW IBM CSCO PANW CRWD
@@ -37,29 +37,40 @@ jobs:
           NEE DUK SO
           `.trim().split(/\s+/);
 
+          const sectors = `
+          XLK XLF XLE XLV XLI XLY XLP
+          XLU XLB XLRE XLC
+          `.trim().split(/\s+/);
+
+          const etfs = [
+            ...sectors,
+            'SPY','QQQ','IWM','GLD','TLT'
+          ];
+
+          const symbols = [
+            ...new Set([...stocks,...etfs])
+          ];
+
           const cfg = {
-            capital: 100000,
-            risk: 0.005,
-            maxPositions: 10,
-            maxExposure: 0.80,
-            maxPosition: 0.15,
-            maxRisk: 0.05,
-            fee: 0.0015,
-            slippage: 0.0005,
-            maxHolding: 30
+            capital:100000,
+            fee:0.0015,
+            slip:0.0005,
+            maxMissing:5
           };
 
           const headers = {
-            'APCA-API-KEY-ID': process.env.ALPACA_API_KEY,
-            'APCA-API-SECRET-KEY': process.env.ALPACA_SECRET_KEY
+            'APCA-API-KEY-ID':
+              process.env.ALPACA_API_KEY,
+            'APCA-API-SECRET-KEY':
+              process.env.ALPACA_SECRET_KEY
           };
 
-          const mean = a =>
-            a.length ?
+          const mean = a => a.length ?
             a.reduce((s,v)=>s+v,0)/a.length : NaN;
 
           const fmt = n =>
-            Number.isFinite(n) ? n.toFixed(2) : 'N/A';
+            Number.isFinite(n) ?
+            n.toFixed(2) : 'N/A';
 
           const sleep = ms =>
             new Promise(r=>setTimeout(r,ms));
@@ -73,8 +84,8 @@ jobs:
           );
 
           async function getBars(symbol) {
-            const bars=[];
             let token=null;
+            const bars=[];
 
             do {
               const params=new URLSearchParams({
@@ -95,7 +106,7 @@ jobs:
 
               let response;
 
-              for(let attempt=0;attempt<4;attempt++) {
+              for(let a=0;a<4;a++) {
                 response=await fetch(url,{
                   headers,
                   signal:AbortSignal.timeout(30000)
@@ -103,11 +114,13 @@ jobs:
 
                 if(response.status!==429) break;
 
-                await sleep(15000*(attempt+1));
+                await sleep(15000*(a+1));
               }
 
               if(!response.ok)
-                throw new Error('HTTP '+response.status);
+                throw new Error(
+                  'HTTP '+response.status
+                );
 
               const data=await response.json();
 
@@ -116,7 +129,9 @@ jobs:
 
             } while(token);
 
-            bars.sort((a,b)=>a.t.localeCompare(b.t));
+            bars.sort(
+              (a,b)=>a.t.localeCompare(b.t)
+            );
 
             for(let i=0;i<bars.length;i++) {
               const b=bars[i];
@@ -133,425 +148,489 @@ jobs:
             return bars;
           }
 
-          function indicators(bars) {
-            let ema12=bars[0].c;
-            let ema26=bars[0].c;
-            let macdSignal=0;
-
-            return bars.map((b,i)=>{
-              ema12+=(b.c-ema12)*2/13;
-              ema26+=(b.c-ema26)*2/27;
-
-              const macd=ema12-ema26;
-              macdSignal+=(macd-macdSignal)*2/10;
-
-              if(i<200) return null;
-
-              const ma=n=>mean(
-                bars.slice(i-n+1,i+1)
-                  .map(x=>x.c)
-              );
-
-              let gains=0,losses=0,tr=0;
-
-              for(let j=i-13;j<=i;j++) {
-                const d=bars[j].c-bars[j-1].c;
-
-                gains+=Math.max(d,0);
-                losses+=Math.max(-d,0);
-
-                tr+=Math.max(
-                  bars[j].h-bars[j].l,
-                  Math.abs(
-                    bars[j].h-bars[j-1].c
-                  ),
-                  Math.abs(
-                    bars[j].l-bars[j-1].c
-                  )
-                );
-              }
-
-              const rsi=losses===0?
-                (gains===0?50:100):
-                100-100/(1+gains/losses);
-
-              const ma20=ma(20);
-
-              const sd=Math.sqrt(mean(
-                bars.slice(i-19,i+1)
-                  .map(x=>(x.c-ma20)**2)
-              ));
-
-              const prev=bars.slice(i-20,i);
-
-              return {
-                close:b.c,
-                ma20,
-                ma50:ma(50),
-                ma200:ma(200),
-                atr:tr/14,
-                rsi,
-                sd,
-                macd,
-                macdSignal,
-                momentum:b.c/bars[i-20].c-1,
-                high20:Math.max(
-                  ...prev.map(x=>x.h)
-                ),
-                volume:b.v,
-                volume20:mean(prev.map(x=>x.v))
-              };
-            });
-          }
-
-          const strategies={
-            RSI:(x,p)=>
-              p.rsi<30 && x.rsi>=30,
-
-            MEAN_REVERSION:(x,p)=>
-              x.close<x.ma20-2*x.sd,
-
-            PULLBACK:(x,p)=>
-              x.close>x.ma200 &&
-              x.ma50>x.ma200 &&
-              p.close<p.ma20 &&
-              x.close>x.ma20,
-
-            BREAKOUT:(x,p)=>
-              x.close>x.ma50 &&
-              x.close>x.ma200 &&
-              x.close>x.high20 &&
-              x.volume>x.volume20,
-
-            TREND:(x,p)=>
-              x.ma20>x.ma50 &&
-              p.ma20<=p.ma50 &&
-              x.close>x.ma200,
-
-            MOMENTUM:(x,p)=>
-              x.momentum>0.05 &&
-              p.momentum<=0.05 &&
-              x.close>x.ma200,
-
-            MACD:(x,p)=>
-              x.macd>x.macdSignal &&
-              p.macd<=p.macdSignal &&
-              x.close>x.ma200
-          };
-
-          const spy=await getBars('SPY');
-
-          if(spy.length<800)
-            throw new Error('Insufficient SPY history');
-
-          const dates=spy.map(b=>b.t.slice(0,10));
-          const datasets=new Map();
+          const raw=new Map();
 
           console.log('=== DOWNLOADING DATA ===');
 
-          for(const symbol of symbols) {
+          for(const s of symbols) {
             try {
-              const bars=await getBars(symbol);
+              const bars=await getBars(s);
 
               if(bars.length<250)
                 throw new Error('Short history');
 
-              const ind=indicators(bars);
-              const map=new Map();
-
-              bars.forEach((b,i)=>{
-                map.set(b.t.slice(0,10),{
-                  ...b,
-                  x:ind[i],
-                  p:ind[i-1]
-                });
-              });
-
-              datasets.set(symbol,map);
+              raw.set(s,bars);
 
               console.log(
-                symbol+' OK: '+bars.length
+                s+' OK: '+bars.length
               );
 
             } catch(e) {
               console.log(
-                symbol+' SKIPPED: '+e.message
+                s+' SKIPPED: '+e.message
               );
             }
 
             await sleep(350);
           }
 
-          console.log(
-            'DATA SUCCESS: '+datasets.size+
-            '/'+symbols.length
-          );
+          if(!raw.has('SPY') || !raw.has('QQQ'))
+            throw new Error('Missing benchmark');
 
-          if(datasets.size<symbols.length*0.8)
-            throw new Error('Too many missing stocks');
+          if(raw.size<symbols.length*0.8)
+            throw new Error('Insufficient coverage');
 
-          function backtest(fn,from,to,mult,rr) {
-            let cash=cfg.capital;
-            let equity=cash;
-            let peak=cash;
-            let dd=0;
-            let trades=0,wins=0;
-            let gp=0,gl=0;
-            let exposureSum=0;
-            let missingBars=0;
-            let estimatedExits=0;
+          const dates=raw.get('SPY')
+            .map(b=>b.t.slice(0,10));
 
-            const warnings=[];
-            const positions=new Map();
-            const monthly=new Map();
-            let pending=[];
+          const data=new Map();
 
-            const markedValue=()=>
-              [...positions.values()].reduce(
-                (s,p)=>s+p.qty*p.last,0
+          for(const [s,bars] of raw) {
+            const map=new Map(
+              bars.map(b=>[b.t.slice(0,10),b])
+            );
+
+            data.set(
+              s,
+              dates.map(d=>map.get(d)||null)
+            );
+          }
+
+          const features=new Map();
+
+          for(const [s,bars] of data) {
+            const f=bars.map((b,i)=>{
+              if(!b || i<200) return null;
+
+              const history=bars.slice(i-199,i+1);
+
+              if(history.some(x=>!x))
+                return null;
+
+              const ma200=mean(
+                history.map(x=>x.c)
               );
 
-            function close(symbol,price) {
-              const p=positions.get(symbol);
-
-              if(!p) return;
-
-              if(!Number.isFinite(price) || price<=0)
-                throw new Error(
-                  'Invalid exit price: '+symbol
-                );
-
-              const proceeds=p.qty*price*
-                (1-cfg.slippage)*(1-cfg.fee);
-
-              const profit=proceeds-p.cost;
-
-              cash+=proceeds;
-              trades++;
-
-              if(profit>0) {
-                wins++;
-                gp+=profit;
-              } else {
-                gl+=Math.abs(profit);
-              }
-
-              positions.delete(symbol);
-            }
-
-            for(let i=from;i<to;i++) {
-              const date=dates[i];
-
-              // Opening prices.
-              for(const [s,p] of positions) {
-                const b=datasets.get(s).get(date);
-                if(b) p.last=b.o;
-              }
-
-              equity=cash+markedValue();
-
-              // Opening gap exits.
-              for(const [s,p] of positions) {
-                const b=datasets.get(s).get(date);
-
-                if(!b) continue;
-
-                if(b.o<=p.stop)
-                  close(s,b.o);
-                else if(b.o>=p.target)
-                  close(s,p.target);
-              }
-
-              // Execute previous session signals.
-              for(const signal of pending) {
-                const s=signal.symbol;
-
-                if(positions.has(s)) continue;
-
-                if(positions.size>=cfg.maxPositions)
-                  break;
-
-                const b=datasets.get(s).get(date);
-
-                if(!b) continue;
-
-                equity=cash+markedValue();
-
-                const entry=b.o*(1+cfg.slippage);
-                const distance=signal.atr*mult;
-                const stop=entry-distance;
-
-                if(stop<=0 || distance<=0)
-                  continue;
-
-                const unitCost=entry*(1+cfg.fee);
-
-                const unitRisk=unitCost-
-                  stop*(1-cfg.slippage)*(1-cfg.fee);
-
-                const openRisk=
-                  [...positions.values()].reduce(
-                    (sum,p)=>sum+p.risk,0
-                  );
-
-                const riskBudget=Math.min(
-                  equity*cfg.risk,
-                  equity*cfg.maxRisk-openRisk
-                );
-
-                const available=Math.min(
-                  cash,
-                  equity*cfg.maxPosition,
-                  equity*cfg.maxExposure-
-                    markedValue()
-                );
-
-                const qty=Math.floor(Math.min(
-                  riskBudget/unitRisk,
-                  available/unitCost
-                ));
-
-                if(!Number.isFinite(qty) || qty<=0)
-                  continue;
-
-                const cost=qty*unitCost;
-
-                cash-=cost;
-
-                positions.set(s,{
-                  qty,
-                  cost,
-                  stop,
-                  target:entry+distance*rr,
-                  last:b.o,
-                  lastDate:date,
-                  risk:qty*unitRisk,
-                  opened:i
-                });
-              }
-
-              pending=[];
-
-              // Conservative intraday execution.
-              for(const [s,p] of positions) {
-                const b=datasets.get(s).get(date);
-
-                if(!b) {
-                  missingBars++;
-                  continue;
-                }
-
-                if(b.l<=p.stop)
-                  close(s,p.stop);
-                else if(b.h>=p.target)
-                  close(s,p.target);
-                else if(i-p.opened>=cfg.maxHolding)
-                  close(s,b.c);
-                else {
-                  p.last=b.c;
-                  p.lastDate=date;
-                }
-              }
-
-              // End-of-period settlement.
-              // Missing prices no longer abort the test.
-              if(i===to-1) {
-                for(const [s,p] of positions) {
-                  const b=datasets.get(s).get(date);
-
-                  if(b) {
-                    close(s,b.c);
-                  } else {
-                    estimatedExits++;
-
-                    warnings.push(
-                      'Missing final price: '+s+
-                      ' | End: '+date+
-                      ' | Last quote: '+p.lastDate+
-                      ' | Estimated settlement'
-                    );
-
-                    close(s,p.last);
-                  }
-                }
-              }
-
-              equity=cash+
-                markedValue()*
-                (1-cfg.fee)*(1-cfg.slippage);
-
-              if(!Number.isFinite(equity) || equity<=0)
-                throw new Error('Invalid portfolio equity');
-
-              peak=Math.max(peak,equity);
-              dd=Math.max(dd,(peak-equity)/peak);
-
-              exposureSum+=markedValue()/equity;
-
-              monthly.set(date.slice(0,7),equity);
-
-              // Signals calculated after session close.
-              for(const [s,map] of datasets) {
-                if(positions.has(s)) continue;
-
-                const b=map.get(date);
-
-                if(!b?.x || !b?.p) continue;
-
-                if(b.x.atr<=0) continue;
-
-                if(fn(b.x,b.p)) {
-                  pending.push({
-                    symbol:s,
-                    atr:b.x.atr,
-                    score:b.x.momentum
-                  });
-                }
-              }
-
-              pending.sort(
-                (a,b)=>b.score-a.score ||
-                a.symbol.localeCompare(b.symbol)
+              const ma50=mean(
+                history.slice(-50).map(x=>x.c)
               );
+
+              const returns=[];
+
+              for(let j=i-20;j<=i;j++) {
+                returns.push(
+                  Math.log(
+                    bars[j].c/bars[j-1].c
+                  )
+                );
+              }
+
+              const avg=mean(returns);
+
+              const vol=Math.sqrt(mean(
+                returns.map(r=>(r-avg)**2)
+              ))*Math.sqrt(252);
+
+              return {
+                close:b.c,
+                ma200,
+                ma50,
+                m21:b.c/bars[i-21].c-1,
+                m63:b.c/bars[i-63].c-1,
+                m126:b.c/bars[i-126].c-1,
+                vol:Math.max(vol,0.01)
+              };
+            });
+
+            features.set(s,f);
+          }
+
+          const strategies=[
+            'RELATIVE_STRENGTH',
+            'DUAL_MOMENTUM',
+            'SECTOR_ROTATION',
+            'MONTHLY_ROTATION',
+            'VOL_ADJUSTED',
+            'MARKET_REGIME',
+            'ETF_ROTATION'
+          ];
+
+          function momentum(f,lookback) {
+            return f['m'+lookback];
+          }
+
+          function select(name,i,p) {
+            const market=features.get('SPY')[i];
+
+            if(!market) return [];
+
+            const marketMomentum=
+              momentum(market,p.lookback);
+
+            let universe=stocks;
+
+            if(name==='SECTOR_ROTATION')
+              universe=sectors;
+
+            if(name==='ETF_ROTATION')
+              universe=etfs;
+
+            if(name==='MARKET_REGIME' &&
+               market.close<market.ma200)
+              return [];
+
+            const ranked=[];
+
+            for(const s of universe) {
+              const f=features.get(s)?.[i];
+
+              if(!f) continue;
+
+              const m=momentum(f,p.lookback);
+              let score=m;
+
+              if(name==='RELATIVE_STRENGTH') {
+                if(m<=marketMomentum) continue;
+                score=m-marketMomentum;
+              }
+
+              if(name==='DUAL_MOMENTUM') {
+                if(m<=0 || m<=marketMomentum)
+                  continue;
+              }
+
+              if(name==='SECTOR_ROTATION' ||
+                 name==='ETF_ROTATION') {
+                if(m<=0) continue;
+              }
+
+              if(name==='MONTHLY_ROTATION') {
+                if(m<=0) continue;
+                score=m;
+              }
+
+              if(name==='VOL_ADJUSTED') {
+                if(m<=0) continue;
+                score=m/f.vol;
+              }
+
+              if(name==='MARKET_REGIME') {
+                if(m<=0 || f.close<f.ma200)
+                  continue;
+
+                score=m/f.vol;
+              }
+
+              ranked.push({symbol:s,score});
             }
 
-            const values=[...monthly.values()];
-            const returns=[];
+            ranked.sort(
+              (a,b)=>b.score-a.score ||
+              a.symbol.localeCompare(b.symbol)
+            );
 
-            for(let i=1;i<values.length-1;i++)
-              returns.push(values[i]/values[i-1]-1);
+            return ranked.slice(0,p.top)
+              .map(x=>x.symbol);
+          }
 
-            const years=(
-              new Date(dates[to-1])-
-              new Date(dates[from])
-            )/(365.25*86400000);
+          function weekKey(date) {
+            const d=new Date(date+'T00:00:00Z');
 
+            const day=(d.getUTCDay()+6)%7;
+
+            d.setUTCDate(d.getUTCDate()-day);
+
+            return d.toISOString().slice(0,10);
+          }
+
+          function periodKey(date,freq) {
+            return freq==='monthly' ?
+              date.slice(0,7) : weekKey(date);
+          }
+
+          function makeAccount() {
             return {
-              equity,
-              total:(equity/cfg.capital-1)*100,
-              annual:(
-                (equity/cfg.capital)**(1/years)-1
-              )*100,
-              dd:dd*100,
-              trades,
-              wins,
-              gp,
-              gl,
-              pf:gl?gp/gl:NaN,
-              avgMonth:mean(returns)*100,
-              targetMonths:
-                returns.filter(x=>x>=0.05).length,
-              positiveMonths:
-                returns.filter(x=>x>0).length,
-              months:returns.length,
-              exposure:exposureSum/(to-from)*100,
-              missingBars,
-              estimatedExits,
-              warnings
+              cash:cfg.capital,
+              positions:new Map(),
+              trades:0,
+              costs:0,
+              missing:0,
+              maxStale:0,
+              curve:[],
+              turnover:0,
+              warnings:new Set()
             };
           }
 
-          // Expanding-window walk-forward.
+          function value(a) {
+            let total=a.cash;
+
+            for(const p of a.positions.values())
+              total+=p.qty*p.last;
+
+            return total;
+          }
+
+          function sell(a,s,qty,price) {
+            const p=a.positions.get(s);
+
+            qty=Math.min(qty,p.qty);
+
+            if(qty<=0) return;
+
+            const gross=qty*price;
+
+            const proceeds=gross*
+              (1-cfg.slip)*(1-cfg.fee);
+
+            a.cash+=proceeds;
+            a.costs+=gross-proceeds;
+            a.turnover+=gross;
+            a.trades++;
+
+            p.qty-=qty;
+
+            if(p.qty===0)
+              a.positions.delete(s);
+          }
+
+          function buy(a,s,qty,price) {
+            const unit=price*
+              (1+cfg.slip)*(1+cfg.fee);
+
+            qty=Math.min(
+              qty,
+              Math.floor(a.cash/unit)
+            );
+
+            if(qty<=0) return;
+
+            const gross=qty*price;
+            const cost=qty*unit;
+
+            a.cash-=cost;
+            a.costs+=cost-gross;
+            a.turnover+=gross;
+            a.trades++;
+
+            const p=a.positions.get(s);
+
+            if(p) {
+              p.qty+=qty;
+              p.last=price;
+            } else {
+              a.positions.set(s,{
+                qty,
+                last:price,
+                stale:0
+              });
+            }
+          }
+
+          function simulate(a,name,p,from,to) {
+            for(let i=from;i<to;i++) {
+              const date=dates[i];
+
+              for(const [s,pos] of a.positions) {
+                const b=data.get(s)?.[i];
+
+                if(b) {
+                  pos.last=b.o;
+                  pos.stale=0;
+                } else {
+                  pos.stale++;
+                  a.missing++;
+
+                  a.maxStale=Math.max(
+                    a.maxStale,pos.stale
+                  );
+
+                  if(pos.stale>cfg.maxMissing)
+                    a.warnings.add(s);
+                }
+              }
+
+              const rebalance=
+                i===from ||
+                periodKey(date,p.freq)!==
+                periodKey(dates[i-1],p.freq);
+
+              if(rebalance) {
+                // Signals use previous session only.
+                const selected=select(name,i-1,p);
+                const wanted=new Set(selected);
+
+                const equity=value(a);
+
+                // Unavailable slots remain in cash.
+                const weight=1/p.top;
+                const targetValue=equity*weight;
+
+                // Sell before buying.
+                for(const [s,pos] of a.positions) {
+                  const b=data.get(s)?.[i];
+
+                  if(!b) continue;
+
+                  const target=wanted.has(s) ?
+                    Math.floor(targetValue/b.o) : 0;
+
+                  if(pos.qty>target)
+                    sell(
+                      a,s,pos.qty-target,b.o
+                    );
+                }
+
+                for(const s of selected) {
+                  const b=data.get(s)?.[i];
+
+                  if(!b) continue;
+
+                  const current=
+                    a.positions.get(s)?.qty||0;
+
+                  const target=
+                    Math.floor(targetValue/b.o);
+
+                  if(target>current)
+                    buy(
+                      a,s,target-current,b.o
+                    );
+                }
+              }
+
+              for(const [s,pos] of a.positions) {
+                const b=data.get(s)?.[i];
+
+                if(b) pos.last=b.c;
+              }
+
+              const equity=value(a);
+
+              if(!Number.isFinite(equity) ||
+                 equity<=0)
+                throw new Error('Invalid equity');
+
+              a.curve.push({
+                date,
+                equity,
+                exposure:
+                  (equity-a.cash)/equity
+              });
+            }
+          }
+
+          function metrics(a) {
+            const curve=a.curve;
+
+            let peak=cfg.capital;
+            let dd=0;
+            const daily=[];
+            const months=new Map();
+
+            for(let i=0;i<curve.length;i++) {
+              const c=curve[i];
+
+              peak=Math.max(peak,c.equity);
+
+              dd=Math.max(
+                dd,(peak-c.equity)/peak
+              );
+
+              const previous=i===0 ?
+                cfg.capital :
+                curve[i-1].equity;
+
+              daily.push(
+                c.equity/previous-1
+              );
+
+              months.set(
+                c.date.slice(0,7),
+                c.equity
+              );
+            }
+
+            const monthValues=[...months.values()];
+            const monthly=[];
+
+            // Exclude incomplete boundary months.
+            for(let i=1;i<monthValues.length-1;i++)
+              monthly.push(
+                monthValues[i]/
+                monthValues[i-1]-1
+              );
+
+            const final=curve.at(-1).equity;
+
+            const years=(
+              new Date(curve.at(-1).date)-
+              new Date(curve[0].date)
+            )/(365.25*86400000);
+
+            const annual=
+              (final/cfg.capital)**(1/years)-1;
+
+            const avg=mean(daily);
+
+            const sd=Math.sqrt(mean(
+              daily.map(r=>(r-avg)**2)
+            ));
+
+            const sharpe=sd>0 ?
+              avg/sd*Math.sqrt(252) : NaN;
+
+            return {
+              final,
+              total:(final/cfg.capital-1)*100,
+              annual:annual*100,
+              dd:dd*100,
+              sharpe,
+              avgMonth:mean(monthly)*100,
+              positiveMonths:monthly.filter(
+                r=>r>0
+              ).length,
+              targetMonths:monthly.filter(
+                r=>r>=0.05
+              ).length,
+              months:monthly.length,
+              worstMonth:monthly.length ?
+                Math.min(...monthly)*100 : NaN,
+              exposure:mean(
+                curve.map(c=>c.exposure)
+              )*100,
+              trades:a.trades,
+              costs:a.costs,
+              turnover:a.turnover/cfg.capital,
+              missing:a.missing,
+              maxStale:a.maxStale,
+              warnings:[...a.warnings]
+            };
+          }
+
+          function configurations(name) {
+            const configs=[];
+
+            const tops=
+              name==='SECTOR_ROTATION' ||
+              name==='ETF_ROTATION' ?
+              [1,3,5] : [5,10,20];
+
+            const frequencies=
+              name==='MONTHLY_ROTATION' ?
+              ['monthly'] :
+              ['weekly','monthly'];
+
+            for(const top of tops)
+              for(const lookback of [21,63,126])
+                for(const freq of frequencies)
+                  configs.push({
+                    top,lookback,freq
+                  });
+
+            return configs;
+          }
+
           const warmup=201;
 
           const firstTest=warmup+Math.floor(
@@ -567,313 +646,233 @@ jobs:
               )
             );
 
-          const summary=[];
-          const failed=[];
-          const reportWarnings=[];
+          function benchmark(symbol) {
+            const bars=data.get(symbol);
+            const a=makeAccount();
 
-          let spyCompound=1;
+            const first=bars[firstTest];
 
-          for(let k=0;k<3;k++) {
-            const from=boundaries[k];
-            const to=boundaries[k+1];
+            if(!first)
+              throw new Error('Missing benchmark');
 
-            spyCompound*=
-              spy[to-1].c*(1-cfg.fee)*
-              (1-cfg.slippage)/
-              (
-                spy[from].o*(1+cfg.fee)*
-                (1+cfg.slippage)
-              );
+            buy(
+              a,symbol,
+              Math.floor(
+                a.cash/
+                (first.o*(1+cfg.slip)*(1+cfg.fee))
+              ),
+              first.o
+            );
+
+            for(let i=firstTest;i<dates.length;i++) {
+              const b=bars[i];
+
+              if(!b)
+                throw new Error(
+                  'Benchmark missing session'
+                );
+
+              a.positions.get(symbol).last=b.c;
+
+              a.curve.push({
+                date:dates[i],
+                equity:value(a),
+                exposure:
+                  (value(a)-a.cash)/value(a)
+              });
+            }
+
+            return metrics(a);
           }
 
+          const spy=benchmark('SPY');
+          const qqq=benchmark('QQQ');
+
+          const results=[];
+
           console.log('');
-          console.log('=== TRADING AI v0.4.1 ===');
-          console.log('=== PORTFOLIO WALK FORWARD ===');
-          console.log('STOCKS: '+datasets.size);
-          console.log('CAPITAL: '+cfg.capital+' USD');
+          console.log('=== TRADING AI v0.5 ===');
+          console.log('=== ROTATION WALK FORWARD ===');
+
+          console.log(
+            'INSTRUMENTS: '+raw.size+
+            '/'+symbols.length
+          );
+
           console.log(
             'TEST PERIOD: '+dates[firstTest]+
             ' - '+dates.at(-1)
           );
 
-          for(const [name,fn] of
-              Object.entries(strategies)) {
-
+          for(const name of strategies) {
             console.log('');
             console.log('STRATEGY: '+name);
 
-            try {
-              const folds=[];
-              let compounded=1;
-              let trainingEstimatedExits=0;
+            const account=makeAccount();
+            const folds=[];
+            let failed=false;
 
-              for(let k=0;k<3;k++) {
-                const from=boundaries[k];
-                const to=boundaries[k+1];
+            for(let k=0;k<3;k++) {
+              const from=boundaries[k];
+              const to=boundaries[k+1];
 
-                const candidates=[];
+              const candidates=[];
 
-                for(const mult of [1.5,2,3]) {
-                  for(const rr of [1.5,2,3]) {
-                    const train=backtest(
-                      fn,warmup,from,mult,rr
-                    );
+              for(const p of configurations(name)) {
+                const train=makeAccount();
 
-                    if(train.trades<50) continue;
-
-                    candidates.push({
-                      mult,
-                      rr,
-                      estimatedExits:
-                        train.estimatedExits,
-                      score:
-                        train.annual-train.dd*0.5
-                    });
-                  }
-                }
-
-                candidates.sort(
-                  (a,b)=>b.score-a.score
+                simulate(
+                  train,name,p,warmup,from
                 );
 
-                if(!candidates.length) {
-                  console.log(
-                    'FOLD SKIPPED: insufficient trades'
-                  );
-                  break;
-                }
+                const m=metrics(train);
 
-                const best=candidates[0];
+                if(m.trades<20 ||
+                   m.maxStale>cfg.maxMissing)
+                  continue;
 
-                trainingEstimatedExits+=
-                  best.estimatedExits;
+                const score=m.annual-m.dd*0.5;
 
-                const test=backtest(
-                  fn,from,to,best.mult,best.rr
-                );
-
-                const benchmark=(
-                  spy[to-1].c*(1-cfg.fee)*
-                  (1-cfg.slippage)/
-                  (
-                    spy[from].o*(1+cfg.fee)*
-                    (1+cfg.slippage)
-                  )-1
-                )*100;
-
-                compounded*=1+test.total/100;
-                folds.push(test);
-
-                console.log(
-                  'FOLD '+(k+1)+
-                  ' | '+dates[from]+
-                  ' - '+dates[to-1]
-                );
-
-                console.log(
-                  'ATR: '+best.mult+
-                  ' | RR: '+best.rr
-                );
-
-                console.log(
-                  'RETURN: '+fmt(test.total)+'%'+
-                  ' | SPY: '+fmt(benchmark)+'%'+
-                  ' | DD: '+fmt(test.dd)+'%'
-                );
-
-                console.log(
-                  'TRADES: '+test.trades+
-                  ' | PF: '+fmt(test.pf)+
-                  ' | EXPOSURE: '+
-                    fmt(test.exposure)+'%'
-                );
-
-                console.log(
-                  'AVG MONTH: '+
-                    fmt(test.avgMonth)+'%'+
-                  ' | MONTHS >=5%: '+
-                    test.targetMonths+'/'+test.months+
-                  ' | MISSING BARS: '+
-                    test.missingBars+
-                  ' | ESTIMATED EXITS: '+
-                    test.estimatedExits
-                );
-
-                if(best.estimatedExits>0) {
-                  reportWarnings.push(
-                    name+' | TRAIN FOLD '+(k+1)+
-                    ' | Estimated exits: '+
-                    best.estimatedExits
-                  );
-                }
-
-                for(const warning of test.warnings) {
-                  const message=
-                    name+' | FOLD '+(k+1)+
-                    ' | '+warning;
-
-                  console.log('WARNING: '+message);
-                  reportWarnings.push(message);
-                }
+                candidates.push({p,score});
               }
 
-              if(folds.length!==3) {
-                failed.push(
-                  name+': incomplete folds'
-                );
-                continue;
+              candidates.sort(
+                (a,b)=>b.score-a.score
+              );
+
+              if(!candidates.length) {
+                failed=true;
+                console.log('NO VALID PARAMETERS');
+                break;
               }
 
-              const trades=folds.reduce(
-                (s,r)=>s+r.trades,0
+              const best=candidates[0].p;
+              const before=value(account);
+
+              simulate(
+                account,name,best,from,to
               );
 
-              const wins=folds.reduce(
-                (s,r)=>s+r.wins,0
+              const after=value(account);
+
+              const foldReturn=
+                (after/before-1)*100;
+
+              folds.push(foldReturn);
+
+              console.log(
+                'FOLD '+(k+1)+
+                ' | '+dates[from]+
+                ' - '+dates[to-1]
               );
 
-              const gp=folds.reduce(
-                (s,r)=>s+r.gp,0
+              console.log(
+                'TOP: '+best.top+
+                ' | LOOKBACK: '+best.lookback+
+                ' | FREQUENCY: '+best.freq
               );
 
-              const gl=folds.reduce(
-                (s,r)=>s+r.gl,0
-              );
-
-              const estimatedExits=folds.reduce(
-                (s,r)=>s+r.estimatedExits,0
-              );
-
-              const missingBars=folds.reduce(
-                (s,r)=>s+r.missingBars,0
-              );
-
-              const total=(compounded-1)*100;
-
-              const years=(
-                new Date(dates.at(-1))-
-                new Date(dates[firstTest])
-              )/(365.25*86400000);
-
-              const maxFoldDD=Math.max(
-                ...folds.map(r=>r.dd)
-              );
-
-              const positiveFolds=folds.filter(
-                r=>r.total>0
-              ).length;
-
-              const pf=gl?gp/gl:NaN;
-
-              const qualified=
-                trades>=200 &&
-                pf>=1.3 &&
-                maxFoldDD<15 &&
-                positiveFolds===3 &&
-                total>0 &&
-                estimatedExits===0 &&
-                trainingEstimatedExits===0 &&
-                missingBars===0;
-
-              summary.push({
-                name,
-                total,
-                annual:(
-                  compounded**(1/years)-1
-                )*100,
-                finalCapital:
-                  cfg.capital*compounded,
-                maxFoldDD,
-                trades,
-                winRate:
-                  trades?wins/trades*100:0,
-                pf,
-                positiveFolds,
-                targetMonths:folds.reduce(
-                  (s,r)=>s+r.targetMonths,0
-                ),
-                positiveMonths:folds.reduce(
-                  (s,r)=>s+r.positiveMonths,0
-                ),
-                months:folds.reduce(
-                  (s,r)=>s+r.months,0
-                ),
-                estimatedExits,
-                trainingEstimatedExits,
-                missingBars,
-                qualified
-              });
-
-            } catch(error) {
-              failed.push(
-                name+': '+error.message
-              );
-
-              console.error(
-                'STRATEGY ERROR: '+name+
-                ' | '+error.message
+              console.log(
+                'RETURN: '+fmt(foldReturn)+'%'+
+                ' | CAPITAL: '+fmt(after)+' USD'
               );
             }
+
+            if(failed) continue;
+
+            const m=metrics(account);
+
+            results.push({
+              name,
+              ...m,
+              positiveFolds:
+                folds.filter(x=>x>0).length,
+              qualified:
+                m.total>0 &&
+                m.sharpe>=1 &&
+                m.dd<20 &&
+                m.trades>=30 &&
+                folds.every(x=>x>0) &&
+                m.missing===0
+            });
           }
 
-          summary.sort((a,b)=>b.total-a.total);
+          results.sort(
+            (a,b)=>b.total-a.total
+          );
+
+          console.log('');
+          console.log('=== BENCHMARKS ===');
+
+          for(const [name,m] of [
+            ['SPY',spy],['QQQ',qqq]
+          ]) {
+            console.log(
+              name+
+              ' | RETURN: '+fmt(m.total)+'%'+
+              ' | ANNUAL: '+fmt(m.annual)+'%'+
+              ' | DD: '+fmt(m.dd)+'%'+
+              ' | SHARPE: '+fmt(m.sharpe)
+            );
+          }
 
           console.log('');
           console.log('=== FINAL RANKING ===');
 
-          console.log(
-            'SPY BENCHMARK: '+
-            fmt((spyCompound-1)*100)+'%'
-          );
-
-          for(const r of summary) {
+          for(const r of results) {
             console.log('--------------------------');
             console.log('STRATEGY: '+r.name);
 
             console.log(
               'FINAL CAPITAL: '+
-              fmt(r.finalCapital)+' USD'
+              fmt(r.final)+' USD'
             );
 
             console.log(
               'RETURN: '+fmt(r.total)+'%'+
-              ' | ANNUAL: '+fmt(r.annual)+'%'+
-              ' | MAX FOLD DD: '+
-                fmt(r.maxFoldDD)+'%'
+              ' | ANNUAL: '+fmt(r.annual)+'%'
             );
 
             console.log(
-              'TRADES: '+r.trades+
-              ' | WIN: '+fmt(r.winRate)+'%'+
-              ' | PF: '+fmt(r.pf)
+              'MAX DRAWDOWN: '+fmt(r.dd)+'%'+
+              ' | SHARPE: '+fmt(r.sharpe)
             );
 
             console.log(
-              'POSITIVE FOLDS: '+
-                r.positiveFolds+'/3'+
-              ' | POSITIVE MONTHS: '+
+              'AVG MONTH: '+fmt(r.avgMonth)+'%'+
+              ' | WORST MONTH: '+
+                fmt(r.worstMonth)+'%'
+            );
+
+            console.log(
+              'POSITIVE MONTHS: '+
                 r.positiveMonths+'/'+r.months+
               ' | MONTHS >=5%: '+
                 r.targetMonths+'/'+r.months
             );
 
             console.log(
-              'MISSING BARS: '+r.missingBars+
-              ' | ESTIMATED EXITS: '+
-                r.estimatedExits+
-              ' | TRAIN ESTIMATED EXITS: '+
-                r.trainingEstimatedExits
+              'TRADES: '+r.trades+
+              ' | COSTS: '+fmt(r.costs)+' USD'+
+              ' | TURNOVER: '+fmt(r.turnover)+'x'
             );
 
             console.log(
-              'DATA QUALITY: '+
-              (
-                r.estimatedExits ||
-                r.trainingEstimatedExits ||
-                r.missingBars ?
-                'WARNING' : 'OK'
-              )
+              'AVG EXPOSURE: '+
+                fmt(r.exposure)+'%'+
+              ' | POSITIVE FOLDS: '+
+                r.positiveFolds+'/3'
             );
+
+            console.log(
+              'MISSING BARS: '+r.missing+
+              ' | MAX STALE: '+r.maxStale
+            );
+
+            if(r.warnings.length)
+              console.log(
+                'WARNING: '+r.warnings.join(',')
+              );
 
             console.log(
               'RESEARCH FILTER: '+
@@ -882,35 +881,23 @@ jobs:
           }
 
           console.log('');
-          console.log('=== DATA QUALITY REPORT ===');
-
-          if(!reportWarnings.length)
-            console.log('NO SETTLEMENT WARNINGS');
-
-          for(const warning of reportWarnings)
-            console.log('WARNING: '+warning);
-
-          for(const failure of failed)
-            console.log('FAILED: '+failure);
-
-          console.log('');
           console.log(
             'QUALIFIED STRATEGIES: '+
-            summary.filter(r=>r.qualified).length
+            results.filter(r=>r.qualified).length
           );
 
           console.log(
-            'STRATEGIES TESTED: '+summary.length+'/7'
+            'STRATEGIES TESTED: '+results.length+'/7'
           );
 
           console.log(
-            'DATA SUCCESS: '+datasets.size+
+            'DATA SUCCESS: '+raw.size+
             '/'+symbols.length
           );
 
           console.log('ORDERS SUBMITTED: 0');
 
-          if(summary.length!==7)
+          if(results.length!==7)
             process.exitCode=1;
 
           JS
