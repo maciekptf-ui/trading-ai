@@ -1,1183 +1,266 @@
-name: TRADING AI - Robustness v0.7
-
-on:
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
-jobs:
-  research:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-
-    steps:
-      - name: Volatility control and robustness
-        env:
-          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
-          ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
-        run: |
-          node --input-type=module <<'JS'
-
-          const groups = {
-            TECHNOLOGY: `
-              NVDA AAPL MSFT AMD AVGO INTC QCOM MU
-              AMAT LRCX KLAC TXN ADI ARM ORCL CRM
-              ADBE NOW IBM CSCO PANW CRWD FTNT PLTR
-              SNOW DDOG NET SHOP
-            `,
-            COMMUNICATION: `
-              GOOGL META NFLX DIS CMCSA SPOT ROKU
-            `,
-            CONSUMER: `
-              TSLA AMZN UBER ABNB WMT COST TGT HD
-              LOW MCD SBUX NKE
-            `,
-            FINANCE: `
-              JPM BAC WFC GS MS C SCHW BLK V MA AXP
-              PYPL COF USB PNC
-            `,
-            ENERGY: `
-              XOM CVX COP SLB EOG OXY MPC VLO
-            `,
-            INDUSTRIAL: `
-              CAT DE GE HON RTX LMT NOC GD UPS FDX
-              UNP CSX NSC
-            `,
-            HEALTHCARE: `
-              LLY UNH JNJ ABBV MRK PFE AMGN GILD
-              BMY CVS TMO DHR ISRG
-            `,
-            STAPLES: `
-              KO PEP PG CL MDLZ PM MO
-            `,
-            UTILITIES: `
-              NEE DUK SO
-            `
-          };
-
-          const sectorMap=new Map();
-
-          for(const [sector,list] of
-              Object.entries(groups)) {
-            for(const s of list.trim().split(/\s+/))
-              sectorMap.set(s,sector);
-          }
-
-          const stocks=[...sectorMap.keys()];
-
-          const etfs=`
-            XLK XLF XLE XLV XLI XLY XLP XLU
-            XLB XLRE XLC SPY QQQ IWM GLD TLT
-          `.trim().split(/\s+/);
-
-          const symbols=[
-            ...new Set([...stocks,...etfs])
-          ];
-
-          const cfg={
-            capital:100000,
-            cost:0.002,
-            sectorLimit:0.40,
-            testStart:'2025-01-16',
-            testEnd:'2026-12-04',
-            historyStart:'2021-12-01',
-            targetVol:0.15,
-            volWindow:21
-          };
-
-          const headers={
-            'APCA-API-KEY-ID':
-              process.env.ALPACA_API_KEY,
-            'APCA-API-SECRET-KEY':
-              process.env.ALPACA_SECRET_KEY
-          };
-
-          const mean=a=>a.length?
-            a.reduce((s,v)=>s+v,0)/a.length:NaN;
-
-          const fmt=n=>Number.isFinite(n)?
-            n.toFixed(2):'N/A';
-
-          const sleep=ms=>
-            new Promise(r=>setTimeout(r,ms));
-
-          function deviation(a) {
-            if(a.length<2) return NaN;
-
-            const avg=mean(a);
-
-            return Math.sqrt(
-              mean(a.map(x=>(x-avg)**2))
-            );
-          }
-
-          async function getBars(symbol) {
-            let token=null;
-            const bars=[];
-
-            do {
-              const params=new URLSearchParams({
-                timeframe:'1Day',
-                start:cfg.historyStart+'T00:00:00Z',
-                end:'2026-12-05T00:00:00Z',
-                adjustment:'all',
-                feed:'iex',
-                limit:'10000'
-              });
-
-              if(token)
-                params.set('page_token',token);
-
-              const url=
-                'https://data.alpaca.markets/v2/stocks/'+
-                symbol+'/bars?'+params;
-
-              let response;
-
-              for(let a=0;a<4;a++) {
-                response=await fetch(url,{
-                  headers,
-                  signal:AbortSignal.timeout(30000)
-                });
-
-                if(response.status!==429) break;
-
-                await sleep(15000*(a+1));
-              }
-
-              if(!response.ok)
-                throw new Error(
-                  'HTTP '+response.status
-                );
-
-              const d=await response.json();
-
-              bars.push(...(d.bars||[]));
-              token=d.next_page_token||null;
-
-            } while(token);
-
-            bars.sort(
-              (a,b)=>a.t.localeCompare(b.t)
-            );
-
-            for(let i=0;i<bars.length;i++) {
-              const b=bars[i];
-
-              if(![b.o,b.h,b.l,b.c,b.v]
-                .every(Number.isFinite)
-                || b.l<=0 || b.v<0
-                || b.h<Math.max(b.o,b.c,b.l)
-                || b.l>Math.min(b.o,b.c)
-                || (i>0 && b.t===bars[i-1].t))
-                throw new Error('Invalid OHLCV');
-            }
-
-            return bars;
-          }
-
-          const raw=new Map();
-
-          console.log('=== DOWNLOADING DATA ===');
-
-          for(const s of symbols) {
-            try {
-              const bars=await getBars(s);
-
-              if(bars.length<250)
-                throw new Error('Short history');
-
-              raw.set(s,bars);
-
-              console.log(
-                s+' OK: '+bars.length
-              );
-
-            } catch(e) {
-              console.log(
-                s+' FAILED: '+e.message
-              );
-            }
-
-            await sleep(350);
-          }
-
-          if(!raw.has('SPY') || !raw.has('QQQ'))
-            throw new Error('Missing benchmark');
-
-          if(raw.size!==symbols.length)
-            throw new Error(
-              'Incomplete instrument coverage'
-            );
-
-          const dates=raw.get('SPY')
-            .map(b=>b.t.slice(0,10));
-
-          const data=new Map();
-          const features=new Map();
-
-          for(const [s,bars] of raw) {
-            const map=new Map(
-              bars.map(b=>[b.t.slice(0,10),b])
-            );
-
-            const aligned=dates.map(
-              d=>map.get(d)||null
-            );
-
-            data.set(s,aligned);
-
-            const f=aligned.map((b,i)=>{
-              if(!b || i<200) return null;
-
-              const history=aligned.slice(
-                i-199,i+1
-              );
-
-              if(history.some(x=>!x))
-                return null;
-
-              const returns=[];
-
-              for(let j=i-20;j<=i;j++) {
-                returns.push(Math.log(
-                  aligned[j].c/aligned[j-1].c
-                ));
-              }
-
-              const vol=Math.max(
-                deviation(returns)*Math.sqrt(252),
-                0.01
-              );
-
-              return {
-                close:b.c,
-                ma200:mean(
-                  history.map(x=>x.c)
-                ),
-                m105:b.c/aligned[i-105].c-1,
-                m126:b.c/aligned[i-126].c-1,
-                m147:b.c/aligned[i-147].c-1,
-                vol
-              };
-            });
-
-            features.set(s,f);
-          }
-
-          const firstTest=dates.findIndex(
-            d=>d>=cfg.testStart
-          );
-
-          const lastTest=dates.findLastIndex(
-            d=>d<=cfg.testEnd
-          );
-
-          if(firstTest<201 || lastTest<=firstTest)
-            throw new Error('Invalid test dates');
-
-          const from=firstTest;
-          const to=lastTest+1;
-
-          const rankingCache=new Map();
-
-          function ranking(i,lookback) {
-            const key=i+'|'+lookback;
-
-            if(rankingCache.has(key))
-              return rankingCache.get(key);
-
-            const market=features.get('SPY')[i];
-
-            if(!market) return [];
-
-            const field='m'+lookback;
-            const ranked=[];
-
-            for(const s of stocks) {
-              const f=features.get(s)?.[i];
-
-              if(!f) continue;
-
-              const m=f[field];
-
-              if(m<=0 || m<=market[field])
-                continue;
-
-              ranked.push({
-                symbol:s,
-                score:m-market[field],
-                vol:f.vol,
-                sector:sectorMap.get(s)
-              });
-            }
-
-            ranked.sort(
-              (a,b)=>b.score-a.score ||
-              a.symbol.localeCompare(b.symbol)
-            );
-
-            rankingCache.set(key,ranked);
-
-            return ranked;
-          }
-
-          function weights(i,p) {
-            const ranked=ranking(
-              i,p.lookback
-            );
-
-            const selected=[];
-            const counts=new Map();
-
-            const maxPerSector=Math.max(
-              1,Math.floor(
-                p.top*cfg.sectorLimit
-              )
-            );
-
-            for(const item of ranked) {
-              const count=
-                counts.get(item.sector)||0;
-
-              if(count>=maxPerSector)
-                continue;
-
-              selected.push(item);
-
-              counts.set(
-                item.sector,count+1
-              );
-
-              if(selected.length>=p.top)
-                break;
-            }
-
-            const total=selected.reduce(
-              (s,x)=>s+1/x.vol,0
-            );
-
-            const allocation=
-              selected.length/p.top;
-
-            const result=new Map();
-            const sectorWeights=new Map();
-
-            for(const item of selected) {
-              const rawWeight=
-                (1/item.vol)/total*allocation;
-
-              const used=
-                sectorWeights.get(item.sector)||0;
-
-              const w=Math.max(
-                0,Math.min(
-                  rawWeight,
-                  cfg.sectorLimit-used,
-                  1.5/p.top
-                )
-              );
-
-              result.set(item.symbol,w);
-
-              sectorWeights.set(
-                item.sector,used+w
-              );
-            }
-
-            return result;
-          }
-
-          function portfolioVol(i,targetWeights) {
-            const returns=[];
-
-            for(let j=i-cfg.volWindow+1;j<=i;j++) {
-              let daily=0;
-
-              for(const [s,w] of targetWeights) {
-                const b=data.get(s)?.[j];
-                const prev=data.get(s)?.[j-1];
-
-                if(!b || !prev) return NaN;
-
-                daily+=w*(b.c/prev.c-1);
-              }
-
-              returns.push(daily);
-            }
-
-            return deviation(returns)*
-              Math.sqrt(252);
-          }
-
-          function account(cost) {
-            return {
-              cash:cfg.capital,
-              positions:new Map(),
-              targetWeights:new Map(),
-              curve:[],
-              cost,
-              trades:0,
-              costs:0,
-              turnover:0,
-              missing:0,
-              maxStale:0,
-              warnings:new Set(),
-              lastExposure:null
-            };
-          }
-
-          function value(a) {
-            let total=a.cash;
-
-            for(const p of a.positions.values())
-              total+=p.qty*p.last;
-
-            return total;
-          }
-
-          function sell(a,s,qty,price) {
-            const p=a.positions.get(s);
-
-            if(!p) return;
-
-            qty=Math.min(qty,p.qty);
-
-            if(qty<=0) return;
-
-            const gross=qty*price;
-            const cost=gross*a.cost;
-
-            a.cash+=gross-cost;
-            a.costs+=cost;
-            a.turnover+=gross;
-            a.trades++;
-
-            p.qty-=qty;
-
-            if(p.qty===0)
-              a.positions.delete(s);
-          }
-
-          function buy(a,s,qty,price) {
-            qty=Math.min(
-              qty,
-              Math.floor(
-                a.cash/(price*(1+a.cost))
-              )
-            );
-
-            if(qty<=0) return;
-
-            const gross=qty*price;
-            const cost=gross*a.cost;
-
-            a.cash+=-gross-cost;
-            a.costs+=cost;
-            a.turnover+=gross;
-            a.trades++;
-
-            const p=a.positions.get(s);
-
-            if(p) {
-              p.qty+=qty;
-              p.last=price;
-            } else {
-              a.positions.set(s,{
-                qty,
-                last:price,
-                stale:0
-              });
-            }
-          }
-
-          function rebalance(a,i,exposure) {
-            const equity=value(a);
-            const targets=new Map();
-
-            let frozenValue=0;
-
-            for(const [s,p] of a.positions) {
-              if(!data.get(s)?.[i])
-                frozenValue+=p.qty*p.last;
-            }
-
-            const available=Math.max(
-              0,equity*exposure-frozenValue
-            );
-
-            let sum=0;
-
-            for(const [s,w] of a.targetWeights) {
-              if(data.get(s)?.[i]) sum+=w;
-            }
-
-            const scale=sum>0?
-              Math.min(
-                exposure,
-                available/(equity*sum)
-              ):0;
-
-            for(const [s,w] of a.targetWeights) {
-              const b=data.get(s)?.[i];
-
-              if(!b) continue;
-
-              targets.set(
-                s,
-                Math.floor(
-                  equity*w*scale/b.o
-                )
-              );
-            }
-
-            for(const [s,p] of a.positions) {
-              const b=data.get(s)?.[i];
-
-              if(!b) continue;
-
-              const target=targets.get(s)||0;
-
-              if(p.qty>target)
-                sell(a,s,p.qty-target,b.o);
-            }
-
-            for(const [s,target] of targets) {
-              const b=data.get(s)?.[i];
-
-              if(!b) continue;
-
-              const current=
-                a.positions.get(s)?.qty||0;
-
-              if(target>current)
-                buy(a,s,target-current,b.o);
-            }
-          }
-
-          const sessionOfMonth=[];
-
-          for(let i=0;i<dates.length;i++) {
-            sessionOfMonth[i]=
-              i===0 ||
-              dates[i].slice(0,7)!==
-              dates[i-1].slice(0,7)
-                ? 0
-                : sessionOfMonth[i-1]+1;
-          }
-
-          function simulate(p) {
-            const a=account(p.cost);
-
-            for(let i=from;i<to;i++) {
-              const date=dates[i];
-
-              const scheduled=
-                i===from ||
-                sessionOfMonth[i]===p.delay;
-
-              // Ranking uses previous close.
-              if(scheduled)
-                a.targetWeights=weights(i-1,p);
-
-              let exposure=p.exposure;
-
-              if(p.dynamic) {
-                const vol=portfolioVol(
-                  i-1,a.targetWeights
-                );
-
-                exposure=Number.isFinite(vol)?
-                  Math.min(
-                    p.exposure,
-                    p.targetVol/Math.max(vol,0.01)
-                  ):0;
-              }
-
-              // Mark positions at session open.
-              for(const [s,pos] of a.positions) {
-                const b=data.get(s)?.[i];
-
-                if(b) {
-                  pos.last=b.o;
-                  pos.stale=0;
-                } else {
-                  pos.stale++;
-                  a.missing++;
-
-                  a.maxStale=Math.max(
-                    a.maxStale,pos.stale
-                  );
-
-                  a.warnings.add(s);
-                }
-              }
-
-              // Avoid daily micro-adjustments.
-              const riskChanged=
-                a.lastExposure===null ||
-                Math.abs(
-                  exposure-a.lastExposure
-                )>=0.05 ||
-                (
-                  exposure===0 &&
-                  a.lastExposure!==0
-                );
-
-              if(scheduled || riskChanged) {
-                rebalance(a,i,exposure);
-                a.lastExposure=exposure;
-              }
-
-              // Retry previously unavailable exits.
-              for(const [s,pos] of a.positions) {
-                const b=data.get(s)?.[i];
-
-                if(!b) continue;
-
-                if(exposure===0 ||
-                   !a.targetWeights.has(s))
-                  sell(a,s,pos.qty,b.o);
-              }
-
-              for(const [s,pos] of a.positions) {
-                const b=data.get(s)?.[i];
-
-                if(b) pos.last=b.c;
-              }
-
-              const equity=value(a);
-
-              if(!Number.isFinite(equity) ||
-                 equity<=0)
-                throw new Error('Invalid equity');
-
-              a.curve.push({
-                date,
-                equity,
-                exposure:
-                  (equity-a.cash)/equity
-              });
-            }
-
-            return a;
-          }
-
-          function metrics(a) {
-            let peak=cfg.capital;
-            let dd=0;
-
-            const daily=[];
-            const months=new Map();
-
-            for(let i=0;i<a.curve.length;i++) {
-              const c=a.curve[i];
-
-              peak=Math.max(peak,c.equity);
-
-              dd=Math.max(
-                dd,(peak-c.equity)/peak
-              );
-
-              const prev=i===0?
-                cfg.capital:
-                a.curve[i-1].equity;
-
-              daily.push(c.equity/prev-1);
-
-              months.set(
-                c.date.slice(0,7),
-                c.equity
-              );
-            }
-
-            const mv=[...months.values()];
-            const monthly=[];
-
-            // Exclude incomplete boundary months.
-            for(let i=1;i<mv.length-1;i++)
-              monthly.push(mv[i]/mv[i-1]-1);
-
-            const final=a.curve.at(-1).equity;
-
-            const years=(
-              new Date(a.curve.at(-1).date)-
-              new Date(a.curve[0].date)
-            )/(365.25*86400000);
-
-            const annual=(
-              (final/cfg.capital)**(1/years)-1
-            )*100;
-
-            const sd=deviation(daily);
-
-            const sharpe=sd>0?
-              mean(daily)/sd*Math.sqrt(252):0;
-
-            const folds=[];
-
-            let previous=cfg.capital;
-
-            for(let k=1;k<=3;k++) {
-              const index=
-                Math.floor(
-                  a.curve.length*k/3
-                )-1;
-
-              const equity=
-                a.curve[index].equity;
-
-              folds.push(
-                (equity/previous-1)*100
-              );
-
-              previous=equity;
-            }
-
-            return {
-              final,
-              total:(final/cfg.capital-1)*100,
-              annual,
-              dd:dd*100,
-              sharpe,
-              volatility:sd*Math.sqrt(252)*100,
-              calmar:dd>0?
-                annual/(dd*100):0,
-              avgMonth:mean(monthly)*100,
-              worstMonth:monthly.length?
-                Math.min(...monthly)*100:NaN,
-              positiveMonths:monthly.filter(
-                r=>r>0
-              ).length,
-              targetMonths:monthly.filter(
-                r=>r>=0.05
-              ).length,
-              months:monthly.length,
-              exposure:mean(
-                a.curve.map(c=>c.exposure)
-              )*100,
-              trades:a.trades,
-              costs:a.costs,
-              turnover:a.turnover/cfg.capital,
-              missing:a.missing,
-              maxStale:a.maxStale,
-              warnings:[...a.warnings],
-              folds
-            };
-          }
-
-          function benchmark(symbol,exposure) {
-            const a=account(cfg.cost);
-            const bars=data.get(symbol);
-
-            for(let i=from;i<to;i++) {
-              const b=bars[i];
-
-              if(!b)
-                throw new Error(
-                  'Missing benchmark bar'
-                );
-
-              const pos=a.positions.get(symbol);
-
-              if(pos) pos.last=b.o;
-
-              // Monthly constant-weight benchmark.
-              if(i===from ||
-                 sessionOfMonth[i]===0) {
-                const target=Math.floor(
-                  value(a)*exposure/b.o
-                );
-
-                const current=
-                  a.positions.get(symbol)?.qty||0;
-
-                if(current>target)
-                  sell(
-                    a,symbol,current-target,b.o
-                  );
-
-                if(target>current)
-                  buy(
-                    a,symbol,target-current,b.o
-                  );
-              }
-
-              const p=a.positions.get(symbol);
-
-              if(p) p.last=b.c;
-
-              const equity=value(a);
-
-              a.curve.push({
-                date:dates[i],
-                equity,
-                exposure:
-                  (equity-a.cash)/equity
-              });
-            }
-
-            return metrics(a);
-          }
-
-          const base={
-            top:5,
-            lookback:126,
-            delay:0,
-            dynamic:false,
-            targetVol:cfg.targetVol,
-            cost:cfg.cost
-          };
-
-          const models=[
-            {
-              ...base,
-              name:'CONSERVATIVE',
-              exposure:0.4
-            },
-            {
-              ...base,
-              name:'BALANCED',
-              exposure:0.6
-            },
-            {
-              ...base,
-              name:'GROWTH',
-              exposure:0.8
-            },
-            {
-              ...base,
-              name:'DYNAMIC_VOLATILITY',
-              exposure:0.8,
-              dynamic:true
-            }
-          ];
-
-          const benchmarks=new Map();
-
-          console.log('');
-          console.log('=== TRADING AI v0.7 ===');
-          console.log('=== VOLATILITY CONTROL ===');
-
-          console.log(
-            'INSTRUMENTS: '+raw.size+
-            '/'+symbols.length
-          );
-
-          console.log(
-            'TEST PERIOD: '+dates[from]+
-            ' - '+dates[to-1]
-          );
-
-          console.log(
-            'DATA ADJUSTMENT: ALL'
-          );
-
-          console.log('');
-          console.log('=== BENCHMARKS ===');
-
-          for(const symbol of ['SPY','QQQ']) {
-            for(const exp of [0.4,0.6,0.8,1]) {
-              const m=benchmark(symbol,exp);
-
-              const key=
-                symbol+'_'+Math.round(exp*100);
-
-              benchmarks.set(key,m);
-
-              console.log(
-                key+
-                ' | RETURN: '+fmt(m.total)+'%'+
-                ' | ANNUAL: '+fmt(m.annual)+'%'+
-                ' | DD: '+fmt(m.dd)+'%'+
-                ' | VOL: '+fmt(m.volatility)+'%'+
-                ' | SHARPE: '+fmt(m.sharpe)
-              );
-            }
-          }
-
-          function report(p,m) {
-            console.log('--------------------------');
-
-            console.log(
-              'STRATEGY: '+p.name
-            );
-
-            console.log(
-              'FINAL CAPITAL: '+
-              fmt(m.final)+' USD'
-            );
-
-            console.log(
-              'RETURN: '+fmt(m.total)+'%'+
-              ' | ANNUAL: '+fmt(m.annual)+'%'
-            );
-
-            console.log(
-              'MAX DRAWDOWN: '+fmt(m.dd)+'%'+
-              ' | SHARPE: '+fmt(m.sharpe)+
-              ' | CALMAR: '+fmt(m.calmar)
-            );
-
-            console.log(
-              'ANNUAL VOLATILITY: '+
-              fmt(m.volatility)+'%'
-            );
-
-            console.log(
-              'AVG MONTH: '+fmt(m.avgMonth)+'%'+
-              ' | WORST MONTH: '+
-              fmt(m.worstMonth)+'%'
-            );
-
-            console.log(
-              'POSITIVE MONTHS: '+
-              m.positiveMonths+'/'+m.months+
-              ' | MONTHS >=5%: '+
-              m.targetMonths+'/'+m.months
-            );
-
-            console.log(
-              'PERIOD RETURNS: '+
-              m.folds.map(x=>fmt(x)+'%').join(' / ')
-            );
-
-            console.log(
-              'TRADES: '+m.trades+
-              ' | COSTS: '+fmt(m.costs)+' USD'+
-              ' | TURNOVER: '+fmt(m.turnover)+'x'
-            );
-
-            console.log(
-              'AVG EXPOSURE: '+
-              fmt(m.exposure)+'%'
-            );
-
-            console.log(
-              'MISSING BARS: '+m.missing+
-              ' | MAX STALE: '+m.maxStale
-            );
-
-            if(m.warnings.length)
-              console.log(
-                'WARNING: '+m.warnings.join(',')
-              );
-          }
-
-          console.log('');
-          console.log('=== BASE MODELS ===');
-
-          const results=[];
-
-          for(const p of models) {
-            const m=metrics(simulate(p));
-
-            report(p,m);
-
-            const qualified=
-              m.annual>=20 &&
-              m.dd<20 &&
-              m.sharpe>=1 &&
-              m.total>benchmarks.get('SPY_100').total &&
-              m.total>benchmarks.get('QQQ_100').total &&
-              m.folds.every(x=>x>0) &&
-              m.missing===0;
-
-            results.push({
-              p,m,qualified
-            });
-
-            console.log(
-              'RESEARCH FILTER: '+
-              (qualified?'PASS':'FAIL')
-            );
-
-            for(const symbol of ['SPY','QQQ']) {
-              const exp=p.exposure;
-
-              const b=benchmarks.get(
-                symbol+'_'+Math.round(exp*100)
-              );
-
-              console.log(
-                'VS '+symbol+
-                ' SAME EXPOSURE CAP: '+
-                fmt(m.total-b.total)+' pp'
-              );
-            }
-          }
-
-          console.log('');
-          console.log('=== ROBUSTNESS TEST ===');
-
-          const robust=[];
-
-          // Predetermined neighborhood.
-          // No optimization or automatic selection.
-
-          for(const top of [4,5,6]) {
-            for(const lookback of [105,126,147]) {
-              for(const delay of [0,2,4]) {
-                const p={
-                  ...base,
-                  name:'ROBUSTNESS',
-                  exposure:0.6,
-                  top,
-                  lookback,
-                  delay
-                };
-
-                const m=metrics(simulate(p));
-
-                robust.push({p,m});
-
-                console.log(
-                  'TOP: '+top+
-                  ' | LOOKBACK: '+lookback+
-                  ' | DELAY: '+delay+
-                  ' | ANNUAL: '+fmt(m.annual)+'%'+
-                  ' | DD: '+fmt(m.dd)+'%'+
-                  ' | SHARPE: '+fmt(m.sharpe)+
-                  ' | MISSING: '+m.missing
-                );
-              }
-            }
-          }
-
-          const valid=robust.filter(
-            r=>r.m.missing===0
-          );
-
-          function median(values) {
-            if(!values.length) return NaN;
-
-            const a=[...values].sort((x,y)=>x-y);
-
-            const i=Math.floor(a.length/2);
-
-            return a.length%2?
-              a[i]:(a[i-1]+a[i])/2;
-          }
-
-          console.log('');
-          console.log('=== ROBUSTNESS SUMMARY ===');
-
-          console.log(
-            'VALID TESTS: '+valid.length+
-            '/'+robust.length
-          );
-
-          console.log(
-            'MEDIAN ANNUAL: '+fmt(median(
-              valid.map(r=>r.m.annual)
-            ))+'%'
-          );
-
-          console.log(
-            'MEDIAN DD: '+fmt(median(
-              valid.map(r=>r.m.dd)
-            ))+'%'
-          );
-
-          console.log(
-            'MEDIAN SHARPE: '+fmt(median(
-              valid.map(r=>r.m.sharpe)
-            ))
-          );
-
-          console.log(
-            'POSITIVE TESTS: '+
-            valid.filter(r=>r.m.total>0).length+
-            '/'+robust.length
-          );
-
-          console.log(
-            'DD BELOW 20%: '+
-            valid.filter(r=>r.m.dd<20).length+
-            '/'+robust.length
-          );
-
-          console.log(
-            'ANNUAL ABOVE 20%: '+
-            valid.filter(r=>r.m.annual>=20).length+
-            '/'+robust.length
-          );
-
-          console.log(
-            'BEATING SPY_60: '+
-            valid.filter(
-              r=>r.m.total>
-                benchmarks.get('SPY_60').total
-            ).length+
-            '/'+robust.length
-          );
-
-          console.log(
-            'BEATING QQQ_60: '+
-            valid.filter(
-              r=>r.m.total>
-                benchmarks.get('QQQ_60').total
-            ).length+
-            '/'+robust.length
-          );
-
-          console.log('');
-          console.log('=== COST STRESS TEST ===');
-
-          for(const model of models) {
-            for(const cost of [
-              0.001,0.002,0.004
-            ]) {
-              const p={...model,cost};
-
-              const m=metrics(simulate(p));
-
-              console.log(
-                p.name+
-                ' | COST: '+fmt(cost*100)+'%'+
-                ' | ANNUAL: '+fmt(m.annual)+'%'+
-                ' | DD: '+fmt(m.dd)+'%'+
-                ' | SHARPE: '+fmt(m.sharpe)
-              );
-            }
-          }
-
-          console.log('');
-          console.log('=== FINAL SUMMARY ===');
-
-          for(const r of results) {
-            console.log(
-              r.p.name+
-              ' | ANNUAL: '+fmt(r.m.annual)+'%'+
-              ' | DD: '+fmt(r.m.dd)+'%'+
-              ' | SHARPE: '+fmt(r.m.sharpe)+
-              ' | FILTER: '+
-              (r.qualified?'PASS':'FAIL')
-            );
-          }
-
-          console.log(
-            'QUALIFIED MODELS: '+
-            results.filter(r=>r.qualified).length+
-            '/'+models.length
-          );
-
-          console.log(
-            'ROBUSTNESS TESTS: '+robust.length
-          );
-
-          console.log(
-            'DATA SUCCESS: '+raw.size+
-            '/'+symbols.length
-          );
-
-          console.log(
-            'INDEPENDENT VALIDATION: NOT STARTED'
-          );
-
-          console.log(
-            'ORDERS SUBMITTED: 0'
-          );
-
-          JS
+=== DOWNLOADING DATA ===
+NVDA OK: 1258
+AAPL OK: 1258
+MSFT OK: 1258
+AMD OK: 1258
+AVGO OK: 1258
+INTC OK: 1258
+QCOM OK: 1258
+MU OK: 1258
+AMAT OK: 1258
+LRCX OK: 1258
+KLAC OK: 1258
+TXN OK: 1258
+ADI OK: 1258
+ARM OK: 810
+ORCL OK: 1258
+CRM OK: 1258
+ADBE OK: 1258
+NOW OK: 1258
+IBM OK: 1258
+CSCO OK: 1258
+PANW OK: 1258
+CRWD OK: 1258
+FTNT OK: 1258
+PLTR OK: 1258
+SNOW OK: 1258
+DDOG OK: 1258
+NET OK: 1258
+SHOP OK: 1258
+GOOGL OK: 1258
+META OK: 1258
+NFLX OK: 1258
+DIS OK: 1258
+CMCSA OK: 1258
+SPOT OK: 1258
+ROKU OK: 1239
+TSLA OK: 1258
+AMZN OK: 1258
+UBER OK: 1258
+ABNB OK: 1258
+WMT OK: 1258
+COST OK: 1258
+TGT OK: 1258
+HD OK: 1258
+LOW OK: 1258
+MCD OK: 1258
+SBUX OK: 1258
+NKE OK: 1258
+JPM OK: 1258
+BAC OK: 1258
+WFC OK: 1258
+GS OK: 1258
+MS OK: 1258
+C OK: 1258
+SCHW OK: 1258
+BLK OK: 1258
+V OK: 1258
+MA OK: 1258
+AXP OK: 1258
+PYPL OK: 1258
+COF OK: 1258
+USB OK: 1258
+PNC OK: 1258
+XOM OK: 1258
+CVX OK: 1258
+COP OK: 1258
+SLB OK: 1258
+EOG OK: 1258
+OXY OK: 1258
+MPC OK: 1258
+VLO OK: 1258
+CAT OK: 1258
+DE OK: 1258
+GE OK: 1258
+HON OK: 1258
+RTX OK: 1258
+LMT OK: 1258
+NOC OK: 1258
+GD OK: 1258
+UPS OK: 1258
+FDX OK: 1258
+UNP OK: 1258
+CSX OK: 1258
+NSC OK: 1258
+LLY OK: 1258
+UNH OK: 1258
+JNJ OK: 1258
+ABBV OK: 1258
+MRK OK: 1258
+PFE OK: 1258
+AMGN OK: 1258
+GILD OK: 1258
+BMY OK: 1258
+CVS OK: 1258
+TMO OK: 1258
+DHR OK: 1258
+ISRG OK: 1258
+KO OK: 1258
+PEP OK: 1258
+PG OK: 1258
+CL OK: 1258
+MDLZ OK: 1258
+PM OK: 1258
+MO OK: 1258
+NEE OK: 1258
+DUK OK: 1258
+SO OK: 1258
+XLK OK: 1258
+XLF OK: 1258
+XLE OK: 1258
+XLV OK: 1258
+XLI OK: 1258
+XLY OK: 1258
+XLP OK: 1258
+XLU OK: 1258
+XLB OK: 1258
+XLRE OK: 1258
+XLC OK: 1258
+SPY OK: 1258
+QQQ OK: 1258
+IWM OK: 1258
+GLD OK: 1258
+TLT OK: 1258
+
+=== TRADING AI v0.7 ===
+=== VOLATILITY CONTROL ===
+INSTRUMENTS: 122/122
+TEST PERIOD: 2025-01-16 - 2026-12-04
+DATA ADJUSTMENT: ALL
+
+=== BENCHMARKS ===
+SPY_40 | RETURN: 9.49% | ANNUAL: 4.94% | DD: 7.75% | VOL: 6.65% | SHARPE: 0.76
+SPY_60 | RETURN: 14.46% | ANNUAL: 7.45% | DD: 11.47% | VOL: 10.06% | SHARPE: 0.76
+SPY_80 | RETURN: 19.48% | ANNUAL: 9.92% | DD: 15.13% | VOL: 13.52% | SHARPE: 0.77
+SPY_100 | RETURN: 24.69% | ANNUAL: 12.45% | DD: 18.70% | VOL: 17.04% | SHARPE: 0.77
+QQQ_40 | RETURN: 10.84% | ANNUAL: 5.62% | DD: 9.54% | VOL: 9.24% | SHARPE: 0.64
+QQQ_60 | RETURN: 16.25% | ANNUAL: 8.34% | DD: 14.09% | VOL: 13.97% | SHARPE: 0.64
+QQQ_80 | RETURN: 21.56% | ANNUAL: 10.94% | DD: 18.44% | VOL: 18.74% | SHARPE: 0.65
+QQQ_100 | RETURN: 27.00% | ANNUAL: 13.55% | DD: 22.67% | VOL: 23.67% | SHARPE: 0.65
+
+=== BASE MODELS ===
+--------------------------
+STRATEGY: CONSERVATIVE
+FINAL CAPITAL: 126653.90 USD
+RETURN: 26.65% | ANNUAL: 13.39%
+MAX DRAWDOWN: 11.10% | SHARPE: 1.23 | CALMAR: 1.21
+ANNUAL VOLATILITY: 10.68%
+AVG MONTH: 0.95% | WORST MONTH: -3.09%
+POSITIVE MONTHS: 13/22 | MONTHS >=5%: 2/22
+PERIOD RETURNS: 5.49% / 10.58% / 8.57%
+TRADES: 160 | COSTS: 1833.94 USD | TURNOVER: 9.17x
+AVG EXPOSURE: 36.41%
+MISSING BARS: 0 | MAX STALE: 0
+RESEARCH FILTER: FAIL
+VS SPY SAME EXPOSURE CAP: 17.16 pp
+VS QQQ SAME EXPOSURE CAP: 15.82 pp
+--------------------------
+STRATEGY: BALANCED
+FINAL CAPITAL: 141303.46 USD
+RETURN: 41.30% | ANNUAL: 20.18%
+MAX DRAWDOWN: 16.23% | SHARPE: 1.22 | CALMAR: 1.24
+ANNUAL VOLATILITY: 16.13%
+AVG MONTH: 1.41% | WORST MONTH: -4.67%
+POSITIVE MONTHS: 13/22 | MONTHS >=5%: 4/22
+PERIOD RETURNS: 8.05% / 16.06% / 12.68%
+TRADES: 163 | COSTS: 2904.16 USD | TURNOVER: 14.52x
+AVG EXPOSURE: 54.78%
+MISSING BARS: 0 | MAX STALE: 0
+RESEARCH FILTER: PASS
+VS SPY SAME EXPOSURE CAP: 26.84 pp
+VS QQQ SAME EXPOSURE CAP: 25.05 pp
+--------------------------
+STRATEGY: GROWTH
+FINAL CAPITAL: 158114.47 USD
+RETURN: 58.11% | ANNUAL: 27.58%
+MAX DRAWDOWN: 21.09% | SHARPE: 1.23 | CALMAR: 1.31
+ANNUAL VOLATILITY: 21.63%
+AVG MONTH: 1.91% | WORST MONTH: -6.29%
+POSITIVE MONTHS: 13/22 | MONTHS >=5%: 6/22
+PERIOD RETURNS: 10.71% / 21.81% / 17.24%
+TRADES: 162 | COSTS: 4116.85 USD | TURNOVER: 20.58x
+AVG EXPOSURE: 73.25%
+MISSING BARS: 0 | MAX STALE: 0
+RESEARCH FILTER: FAIL
+VS SPY SAME EXPOSURE CAP: 38.63 pp
+VS QQQ SAME EXPOSURE CAP: 36.55 pp
+--------------------------
+STRATEGY: DYNAMIC_VOLATILITY
+FINAL CAPITAL: 135391.64 USD
+RETURN: 35.39% | ANNUAL: 17.48%
+MAX DRAWDOWN: 15.43% | SHARPE: 1.07 | CALMAR: 1.13
+ANNUAL VOLATILITY: 16.24%
+AVG MONTH: 1.24% | WORST MONTH: -5.35%
+POSITIVE MONTHS: 13/22 | MONTHS >=5%: 5/22
+PERIOD RETURNS: 5.49% / 14.56% / 12.04%
+TRADES: 425 | COSTS: 3887.44 USD | TURNOVER: 19.44x
+AVG EXPOSURE: 57.37%
+MISSING BARS: 0 | MAX STALE: 0
+RESEARCH FILTER: FAIL
+VS SPY SAME EXPOSURE CAP: 15.91 pp
+VS QQQ SAME EXPOSURE CAP: 13.83 pp
+
+=== ROBUSTNESS TEST ===
+TOP: 4 | LOOKBACK: 105 | DELAY: 0 | ANNUAL: 20.29% | DD: 13.63% | SHARPE: 1.40 | MISSING: 0
+TOP: 4 | LOOKBACK: 105 | DELAY: 2 | ANNUAL: 17.13% | DD: 16.15% | SHARPE: 1.13 | MISSING: 0
+TOP: 4 | LOOKBACK: 105 | DELAY: 4 | ANNUAL: 11.45% | DD: 17.35% | SHARPE: 0.76 | MISSING: 0
+TOP: 4 | LOOKBACK: 126 | DELAY: 0 | ANNUAL: 15.25% | DD: 14.92% | SHARPE: 1.04 | MISSING: 0
+TOP: 4 | LOOKBACK: 126 | DELAY: 2 | ANNUAL: 19.38% | DD: 13.75% | SHARPE: 1.30 | MISSING: 0
+TOP: 4 | LOOKBACK: 126 | DELAY: 4 | ANNUAL: 9.11% | DD: 15.40% | SHARPE: 0.68 | MISSING: 0
+TOP: 4 | LOOKBACK: 147 | DELAY: 0 | ANNUAL: 21.30% | DD: 16.23% | SHARPE: 1.42 | MISSING: 19
+TOP: 4 | LOOKBACK: 147 | DELAY: 2 | ANNUAL: 22.42% | DD: 13.90% | SHARPE: 1.46 | MISSING: 19
+TOP: 4 | LOOKBACK: 147 | DELAY: 4 | ANNUAL: 22.26% | DD: 16.04% | SHARPE: 1.47 | MISSING: 19
+TOP: 5 | LOOKBACK: 105 | DELAY: 0 | ANNUAL: 22.41% | DD: 16.43% | SHARPE: 1.41 | MISSING: 0
+TOP: 5 | LOOKBACK: 105 | DELAY: 2 | ANNUAL: 22.46% | DD: 16.95% | SHARPE: 1.35 | MISSING: 0
+TOP: 5 | LOOKBACK: 105 | DELAY: 4 | ANNUAL: 11.76% | DD: 19.25% | SHARPE: 0.75 | MISSING: 0
+TOP: 5 | LOOKBACK: 126 | DELAY: 0 | ANNUAL: 20.18% | DD: 16.23% | SHARPE: 1.22 | MISSING: 0
+TOP: 5 | LOOKBACK: 126 | DELAY: 2 | ANNUAL: 22.82% | DD: 15.87% | SHARPE: 1.40 | MISSING: 0
+TOP: 5 | LOOKBACK: 126 | DELAY: 4 | ANNUAL: 16.55% | DD: 16.64% | SHARPE: 1.06 | MISSING: 0
+TOP: 5 | LOOKBACK: 147 | DELAY: 0 | ANNUAL: 29.96% | DD: 17.65% | SHARPE: 1.69 | MISSING: 19
+TOP: 5 | LOOKBACK: 147 | DELAY: 2 | ANNUAL: 25.55% | DD: 14.32% | SHARPE: 1.50 | MISSING: 19
+TOP: 5 | LOOKBACK: 147 | DELAY: 4 | ANNUAL: 23.39% | DD: 16.73% | SHARPE: 1.35 | MISSING: 19
+TOP: 6 | LOOKBACK: 105 | DELAY: 0 | ANNUAL: 16.84% | DD: 15.17% | SHARPE: 1.17 | MISSING: 0
+TOP: 6 | LOOKBACK: 105 | DELAY: 2 | ANNUAL: 17.48% | DD: 16.44% | SHARPE: 1.19 | MISSING: 0
+TOP: 6 | LOOKBACK: 105 | DELAY: 4 | ANNUAL: 13.39% | DD: 16.62% | SHARPE: 0.93 | MISSING: 0
+TOP: 6 | LOOKBACK: 126 | DELAY: 0 | ANNUAL: 15.57% | DD: 14.22% | SHARPE: 1.09 | MISSING: 0
+TOP: 6 | LOOKBACK: 126 | DELAY: 2 | ANNUAL: 18.84% | DD: 14.68% | SHARPE: 1.29 | MISSING: 0
+TOP: 6 | LOOKBACK: 126 | DELAY: 4 | ANNUAL: 16.96% | DD: 15.30% | SHARPE: 1.18 | MISSING: 0
+TOP: 6 | LOOKBACK: 147 | DELAY: 0 | ANNUAL: 24.29% | DD: 13.57% | SHARPE: 1.62 | MISSING: 19
+TOP: 6 | LOOKBACK: 147 | DELAY: 2 | ANNUAL: 25.77% | DD: 12.17% | SHARPE: 1.65 | MISSING: 19
+TOP: 6 | LOOKBACK: 147 | DELAY: 4 | ANNUAL: 23.74% | DD: 16.27% | SHARPE: 1.52 | MISSING: 19
+
+=== ROBUSTNESS SUMMARY ===
+VALID TESTS: 18/27
+MEDIAN ANNUAL: 17.05%
+MEDIAN DD: 16.01%
+MEDIAN SHARPE: 1.18
+POSITIVE TESTS: 18/27
+DD BELOW 20%: 18/27
+ANNUAL ABOVE 20%: 5/27
+BEATING SPY_60: 18/27
+BEATING QQQ_60: 18/27
+
+=== COST STRESS TEST ===
+CONSERVATIVE | COST: 0.10% | ANNUAL: 13.79% | DD: 11.01% | SHARPE: 1.27
+CONSERVATIVE | COST: 0.20% | ANNUAL: 13.39% | DD: 11.10% | SHARPE: 1.23
+CONSERVATIVE | COST: 0.40% | ANNUAL: 12.32% | DD: 11.25% | SHARPE: 1.14
+BALANCED | COST: 0.10% | ANNUAL: 21.04% | DD: 16.14% | SHARPE: 1.27
+BALANCED | COST: 0.20% | ANNUAL: 20.18% | DD: 16.23% | SHARPE: 1.22
+BALANCED | COST: 0.40% | ANNUAL: 18.88% | DD: 16.44% | SHARPE: 1.15
+GROWTH | COST: 0.10% | ANNUAL: 28.45% | DD: 20.92% | SHARPE: 1.27
+GROWTH | COST: 0.20% | ANNUAL: 27.58% | DD: 21.09% | SHARPE: 1.23
+GROWTH | COST: 0.40% | ANNUAL: 25.34% | DD: 21.34% | SHARPE: 1.15
+DYNAMIC_VOLATILITY | COST: 0.10% | ANNUAL: 18.61% | DD: 15.29% | SHARPE: 1.13
+DYNAMIC_VOLATILITY | COST: 0.20% | ANNUAL: 17.48% | DD: 15.43% | SHARPE: 1.07
+DYNAMIC_VOLATILITY | COST: 0.40% | ANNUAL: 15.53% | DD: 15.70% | SHARPE: 0.97
+
+=== FINAL SUMMARY ===
+CONSERVATIVE | ANNUAL: 13.39% | DD: 11.10% | SHARPE: 1.23 | FILTER: FAIL
+BALANCED | ANNUAL: 20.18% | DD: 16.23% | SHARPE: 1.22 | FILTER: PASS
+GROWTH | ANNUAL: 27.58% | DD: 21.09% | SHARPE: 1.23 | FILTER: FAIL
+DYNAMIC_VOLATILITY | ANNUAL: 17.48% | DD: 15.43% | SHARPE: 1.07 | FILTER: FAIL
+QUALIFIED MODELS: 1/4
+ROBUSTNESS TESTS: 27
+DATA SUCCESS: 122/122
+INDEPENDENT VALIDATION: NOT STARTED
+ORDERS SUBMITTED: 0
