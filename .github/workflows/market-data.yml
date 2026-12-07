@@ -9,94 +9,272 @@ permissions:
 jobs:
   market-data:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     steps:
-      - name: Test Alpaca connection
+      - name: Market analysis and backtest
         env:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_SECRET_KEY: ${{ secrets.ALPACA_SECRET_KEY }}
         run: |
           node --input-type=module <<'JS'
+          const symbols = [
+            'NVDA', 'AAPL', 'MSFT',
+            'TSLA', 'AMZN', 'GOOGL'
+          ];
+
+          const config = {
+            capital: 100000,
+            risk: 0.01,
+            stop: 0.04,
+            target: 0.08,
+            fee: 0.0015,
+            maxExposure: 0.80
+          };
+
           const headers = {
             'APCA-API-KEY-ID': process.env.ALPACA_API_KEY,
             'APCA-API-SECRET-KEY': process.env.ALPACA_SECRET_KEY
           };
 
-          async function get(url) {
-            const response = await fetch(url, {
-              headers,
-              signal: AbortSignal.timeout(20000)
-            });
+          const mean = values =>
+            values.reduce((a,b) => a+b, 0) / values.length;
 
-            if (!response.ok) {
-              throw new Error('HTTP ' + response.status);
-            }
-
-            return response.json();
-          }
-
-          try {
-            const account = await get(
-              'https://paper-api.alpaca.markets/v2/account'
-            );
-
-            console.log('PAPER API: OK');
-            console.log('ACCOUNT STATUS: ' + account.status);
-
-            const symbols = [
-              'NVDA', 'AAPL', 'MSFT',
-              'TSLA', 'AMZN', 'GOOGL'
-            ];
-
+          async function getBars(symbol) {
             const end = new Date();
-            end.setUTCDate(end.getUTCDate() - 1);
+            end.setUTCHours(0,0,0,0);
 
             const start = new Date(end);
-            start.setUTCFullYear(start.getUTCFullYear() - 5);
+            start.setUTCFullYear(start.getUTCFullYear()-5);
 
-            let success = 0;
+            const params = new URLSearchParams({
+              timeframe: '1Day',
+              start: start.toISOString(),
+              end: end.toISOString(),
+              adjustment: 'split',
+              feed: 'iex',
+              limit: '10000'
+            });
 
-            for (const symbol of symbols) {
-              try {
-                const params = new URLSearchParams({
-                  timeframe: '1Day',
-                  start: start.toISOString(),
-                  end: end.toISOString(),
-                  adjustment: 'split',
-                  feed: 'iex',
-                  limit: '10000'
-                });
+            const response = await fetch(
+              'https://data.alpaca.markets/v2/stocks/' +
+              symbol + '/bars?' + params,
+              {headers, signal: AbortSignal.timeout(30000)}
+            );
 
-                const data = await get(
-                  'https://data.alpaca.markets/v2/stocks/' +
-                  symbol + '/bars?' + params
-                );
+            if (!response.ok)
+              throw new Error('HTTP ' + response.status);
 
-                const bars = data.bars || [];
+            const data = await response.json();
 
-                if (bars.length < 200) {
-                  throw new Error('Insufficient history');
-                }
+            if (data.next_page_token)
+              throw new Error('Incomplete history');
 
-                console.log(
-                  symbol + ': OK | Sessions: ' + bars.length
-                );
+            const bars = (data.bars || [])
+              .sort((a,b) => a.t.localeCompare(b.t));
 
-                success++;
-              } catch (error) {
-                console.error(symbol + ': ' + error.message);
-              }
+            if (bars.length < 250)
+              throw new Error('Insufficient data');
+
+            for (const b of bars) {
+              if (![b.o,b.h,b.l,b.c,b.v].every(Number.isFinite)
+                  || b.l <= 0 || b.v < 0
+                  || b.h < Math.max(b.o,b.c,b.l)
+                  || b.l > Math.min(b.o,b.c))
+                throw new Error('Invalid OHLCV data');
             }
 
-            console.log('SUCCESS: ' + success + '/' + symbols.length);
-
-            if (success !== symbols.length) {
-              process.exitCode = 1;
-            }
-
-          } catch (error) {
-            console.error('ALPACA ERROR: ' + error.message);
-            process.exitCode = 1;
+            return bars;
           }
+
+          function signal(bars, i) {
+            if (i < 200) return false;
+
+            const close = bars[i].c;
+            const ma50 = mean(
+              bars.slice(i-49,i+1).map(b=>b.c)
+            );
+            const ma200 = mean(
+              bars.slice(i-199,i+1).map(b=>b.c)
+            );
+
+            const previous = bars.slice(i-20,i);
+            const high20 = Math.max(...previous.map(b=>b.h));
+            const volume20 = mean(previous.map(b=>b.v));
+
+            return close > ma50 &&
+                   close > ma200 &&
+                   close > high20 &&
+                   bars[i].v > volume20;
+          }
+
+          function backtest(bars) {
+            let cash = config.capital;
+            let position = null;
+            let peak = cash;
+            let drawdown = 0;
+            let trades = 0;
+            let wins = 0;
+            let equity = cash;
+            let grossProfit = 0;
+            let grossLoss = 0;
+
+            const monthly = {};
+            let pending = false;
+
+            function exit(price) {
+              const proceeds =
+                position.qty * price * (1-config.fee);
+
+              const profit = proceeds-position.cost;
+
+              cash += proceeds;
+              trades++;
+
+              if (profit > 0) {
+                wins++;
+                grossProfit += profit;
+              } else {
+                grossLoss += Math.abs(profit);
+              }
+
+              position = null;
+            }
+
+            for (let i=200; i<bars.length; i++) {
+              const b = bars[i];
+
+              if (pending && !position) {
+                const entry = b.o;
+
+                const qty = Math.floor(Math.min(
+                  cash*config.risk /
+                    (entry*(config.stop +
+                    config.fee*(2-config.stop))),
+                  cash*config.maxExposure /
+                    (entry*(1+config.fee))
+                ));
+
+                if (qty > 0) {
+                  const cost = qty*entry*(1+config.fee);
+                  cash -= cost;
+
+                  position = {
+                    qty,
+                    cost,
+                    stop: entry*(1-config.stop),
+                    target: entry*(1+config.target)
+                  };
+                }
+              }
+
+              pending = false;
+
+              if (position) {
+                if (b.o <= position.stop) {
+                  exit(b.o);
+                } else if (b.o >= position.target) {
+                  exit(position.target);
+                } else if (b.l <= position.stop) {
+                  exit(position.stop);
+                } else if (b.h >= position.target) {
+                  exit(position.target);
+                }
+              }
+
+              if (position && i === bars.length-1)
+                exit(b.c);
+
+              equity = cash + (position ?
+                position.qty*b.c*(1-config.fee) : 0);
+
+              peak = Math.max(peak,equity);
+              drawdown = Math.max(
+                drawdown,(peak-equity)/peak
+              );
+
+              monthly[b.t.slice(0,7)] = equity;
+
+              if (!position && signal(bars,i))
+                pending = true;
+            }
+
+            const months = Object.keys(monthly).sort();
+            const returns = [];
+
+            for (let i=1;i<months.length;i++) {
+              returns.push(
+                monthly[months[i]] /
+                monthly[months[i-1]] - 1
+              );
+            }
+
+            // Exclude the potentially incomplete final month.
+            returns.pop();
+
+            const years = (
+              new Date(bars.at(-1).t) -
+              new Date(bars[200].t)
+            ) / (365.25*86400000);
+
+            return {
+              capital: equity,
+              totalReturn: (equity/config.capital-1)*100,
+              annualReturn:
+                (Math.pow(equity/config.capital,1/years)-1)*100,
+              drawdown: drawdown*100,
+              trades,
+              winRate: trades ? wins/trades*100 : 0,
+              profitFactor: grossLoss ?
+                grossProfit/grossLoss : null,
+              avgMonth: returns.length ?
+                mean(returns)*100 : null,
+              positiveMonths: returns.filter(r=>r>0).length,
+              targetMonths: returns.filter(r=>r>=0.05).length,
+              months: returns.length,
+              buyHold:
+                (bars.at(-1).c*(1-config.fee) /
+                (bars[200].o*(1+config.fee))-1)*100
+            };
+          }
+
+          const results = [];
+          const fmt = n =>
+            n === null ? 'N/A' : n.toFixed(2);
+
+          for (const symbol of symbols) {
+            try {
+              const bars = await getBars(symbol);
+              const r = backtest(bars);
+              results.push({symbol,...r});
+            } catch (error) {
+              console.error(symbol + ': ' + error.message);
+            }
+          }
+
+          results.sort((a,b)=>b.totalReturn-a.totalReturn);
+
+          console.log('=== TRADING AI v0.2 ===');
+          console.log('=== BACKTEST RESULTS ===');
+
+          for (const r of results) {
+            console.log('------------------------------');
+            console.log('SYMBOL: '+r.symbol);
+            console.log('FINAL CAPITAL: '+fmt(r.capital)+' USD');
+            console.log('TOTAL RETURN: '+fmt(r.totalReturn)+'%');
+            console.log('ANNUAL RETURN: '+fmt(r.annualReturn)+'%');
+            console.log('AVG MONTH: '+fmt(r.avgMonth)+'%');
+            console.log('MAX DRAWDOWN: '+fmt(r.drawdown)+'%');
+            console.log('TRADES: '+r.trades);
+            console.log('WIN RATE: '+fmt(r.winRate)+'%');
+            console.log('PROFIT FACTOR: '+fmt(r.profitFactor));
+            console.log('POSITIVE MONTHS: '+r.positiveMonths+'/'+r.months);
+            console.log('MONTHS ABOVE 5%: '+r.targetMonths+'/'+r.months);
+            console.log('BUY AND HOLD: '+fmt(r.buyHold)+'%');
+          }
+
+          console.log('SUCCESS: '+results.length+'/'+symbols.length);
+
+          if (results.length !== symbols.length)
+            process.exitCode = 1;
           JS
