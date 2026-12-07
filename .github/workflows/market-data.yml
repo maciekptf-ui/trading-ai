@@ -1,4 +1,4 @@
-name: TRADING AI - Portfolio v0.4
+name: TRADING AI - Portfolio v0.4.1
 
 on:
   workflow_dispatch:
@@ -9,7 +9,7 @@ permissions:
 jobs:
   portfolio:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Portfolio backtest
@@ -55,7 +55,8 @@ jobs:
           };
 
           const mean = a =>
-            a.reduce((s,v)=>s+v,0)/a.length;
+            a.length ?
+            a.reduce((s,v)=>s+v,0)/a.length : NaN;
 
           const fmt = n =>
             Number.isFinite(n) ? n.toFixed(2) : 'N/A';
@@ -298,7 +299,9 @@ jobs:
             let gp=0,gl=0;
             let exposureSum=0;
             let missingBars=0;
+            let estimatedExits=0;
 
+            const warnings=[];
             const positions=new Map();
             const monthly=new Map();
             let pending=[];
@@ -310,6 +313,13 @@ jobs:
 
             function close(symbol,price) {
               const p=positions.get(symbol);
+
+              if(!p) return;
+
+              if(!Number.isFinite(price) || price<=0)
+                throw new Error(
+                  'Invalid exit price: '+symbol
+                );
 
               const proceeds=p.qty*price*
                 (1-cfg.slippage)*(1-cfg.fee);
@@ -332,7 +342,7 @@ jobs:
             for(let i=from;i<to;i++) {
               const date=dates[i];
 
-              // Opening prices known at execution.
+              // Opening prices.
               for(const [s,p] of positions) {
                 const b=datasets.get(s).get(date);
                 if(b) p.last=b.o;
@@ -343,6 +353,7 @@ jobs:
               // Opening gap exits.
               for(const [s,p] of positions) {
                 const b=datasets.get(s).get(date);
+
                 if(!b) continue;
 
                 if(b.o<=p.stop)
@@ -361,6 +372,7 @@ jobs:
                   break;
 
                 const b=datasets.get(s).get(date);
+
                 if(!b) continue;
 
                 equity=cash+markedValue();
@@ -399,7 +411,8 @@ jobs:
                   available/unitCost
                 ));
 
-                if(qty<=0) continue;
+                if(!Number.isFinite(qty) || qty<=0)
+                  continue;
 
                 const cost=qty*unitCost;
 
@@ -411,6 +424,7 @@ jobs:
                   stop,
                   target:entry+distance*rr,
                   last:b.o,
+                  lastDate:date,
                   risk:qty*unitRisk,
                   opened:i
                 });
@@ -433,20 +447,32 @@ jobs:
                   close(s,p.target);
                 else if(i-p.opened>=cfg.maxHolding)
                   close(s,b.c);
-                else
+                else {
                   p.last=b.c;
+                  p.lastDate=date;
+                }
               }
 
+              // End-of-period settlement.
+              // Missing prices no longer abort the test.
               if(i===to-1) {
                 for(const [s,p] of positions) {
                   const b=datasets.get(s).get(date);
 
-                  if(!b)
-                    throw new Error(
-                      'Missing final price: '+s
+                  if(b) {
+                    close(s,b.c);
+                  } else {
+                    estimatedExits++;
+
+                    warnings.push(
+                      'Missing final price: '+s+
+                      ' | End: '+date+
+                      ' | Last quote: '+p.lastDate+
+                      ' | Estimated settlement'
                     );
 
-                  close(s,b.c);
+                    close(s,p.last);
+                  }
                 }
               }
 
@@ -454,11 +480,13 @@ jobs:
                 markedValue()*
                 (1-cfg.fee)*(1-cfg.slippage);
 
+              if(!Number.isFinite(equity) || equity<=0)
+                throw new Error('Invalid portfolio equity');
+
               peak=Math.max(peak,equity);
               dd=Math.max(dd,(peak-equity)/peak);
 
-              exposureSum+=equity>0?
-                markedValue()/equity:0;
+              exposureSum+=markedValue()/equity;
 
               monthly.set(date.slice(0,7),equity);
 
@@ -510,20 +538,22 @@ jobs:
               gp,
               gl,
               pf:gl?gp/gl:NaN,
-              avgMonth:returns.length?
-                mean(returns)*100:NaN,
+              avgMonth:mean(returns)*100,
               targetMonths:
                 returns.filter(x=>x>=0.05).length,
               positiveMonths:
                 returns.filter(x=>x>0).length,
               months:returns.length,
               exposure:exposureSum/(to-from)*100,
-              missingBars
+              missingBars,
+              estimatedExits,
+              warnings
             };
           }
 
           // Expanding-window walk-forward.
           const warmup=201;
+
           const firstTest=warmup+Math.floor(
             (dates.length-warmup)*0.55
           );
@@ -538,12 +568,33 @@ jobs:
             );
 
           const summary=[];
+          const failed=[];
+          const reportWarnings=[];
+
+          let spyCompound=1;
+
+          for(let k=0;k<3;k++) {
+            const from=boundaries[k];
+            const to=boundaries[k+1];
+
+            spyCompound*=
+              spy[to-1].c*(1-cfg.fee)*
+              (1-cfg.slippage)/
+              (
+                spy[from].o*(1+cfg.fee)*
+                (1+cfg.slippage)
+              );
+          }
 
           console.log('');
-          console.log('=== TRADING AI v0.4 ===');
+          console.log('=== TRADING AI v0.4.1 ===');
           console.log('=== PORTFOLIO WALK FORWARD ===');
           console.log('STOCKS: '+datasets.size);
           console.log('CAPITAL: '+cfg.capital+' USD');
+          console.log(
+            'TEST PERIOD: '+dates[firstTest]+
+            ' - '+dates.at(-1)
+          );
 
           for(const [name,fn] of
               Object.entries(strategies)) {
@@ -551,116 +602,218 @@ jobs:
             console.log('');
             console.log('STRATEGY: '+name);
 
-            const folds=[];
-            let compounded=1;
+            try {
+              const folds=[];
+              let compounded=1;
+              let trainingEstimatedExits=0;
 
-            for(let k=0;k<3;k++) {
-              const from=boundaries[k];
-              const to=boundaries[k+1];
+              for(let k=0;k<3;k++) {
+                const from=boundaries[k];
+                const to=boundaries[k+1];
 
-              const candidates=[];
+                const candidates=[];
 
-              for(const mult of [1.5,2,3]) {
-                for(const rr of [1.5,2,3]) {
-                  const train=backtest(
-                    fn,warmup,from,mult,rr
+                for(const mult of [1.5,2,3]) {
+                  for(const rr of [1.5,2,3]) {
+                    const train=backtest(
+                      fn,warmup,from,mult,rr
+                    );
+
+                    if(train.trades<50) continue;
+
+                    candidates.push({
+                      mult,
+                      rr,
+                      estimatedExits:
+                        train.estimatedExits,
+                      score:
+                        train.annual-train.dd*0.5
+                    });
+                  }
+                }
+
+                candidates.sort(
+                  (a,b)=>b.score-a.score
+                );
+
+                if(!candidates.length) {
+                  console.log(
+                    'FOLD SKIPPED: insufficient trades'
                   );
+                  break;
+                }
 
-                  if(train.trades<50) continue;
+                const best=candidates[0];
 
-                  candidates.push({
-                    mult,rr,
-                    score:train.annual-train.dd*0.5
-                  });
+                trainingEstimatedExits+=
+                  best.estimatedExits;
+
+                const test=backtest(
+                  fn,from,to,best.mult,best.rr
+                );
+
+                const benchmark=(
+                  spy[to-1].c*(1-cfg.fee)*
+                  (1-cfg.slippage)/
+                  (
+                    spy[from].o*(1+cfg.fee)*
+                    (1+cfg.slippage)
+                  )-1
+                )*100;
+
+                compounded*=1+test.total/100;
+                folds.push(test);
+
+                console.log(
+                  'FOLD '+(k+1)+
+                  ' | '+dates[from]+
+                  ' - '+dates[to-1]
+                );
+
+                console.log(
+                  'ATR: '+best.mult+
+                  ' | RR: '+best.rr
+                );
+
+                console.log(
+                  'RETURN: '+fmt(test.total)+'%'+
+                  ' | SPY: '+fmt(benchmark)+'%'+
+                  ' | DD: '+fmt(test.dd)+'%'
+                );
+
+                console.log(
+                  'TRADES: '+test.trades+
+                  ' | PF: '+fmt(test.pf)+
+                  ' | EXPOSURE: '+
+                    fmt(test.exposure)+'%'
+                );
+
+                console.log(
+                  'AVG MONTH: '+
+                    fmt(test.avgMonth)+'%'+
+                  ' | MONTHS >=5%: '+
+                    test.targetMonths+'/'+test.months+
+                  ' | MISSING BARS: '+
+                    test.missingBars+
+                  ' | ESTIMATED EXITS: '+
+                    test.estimatedExits
+                );
+
+                if(best.estimatedExits>0) {
+                  reportWarnings.push(
+                    name+' | TRAIN FOLD '+(k+1)+
+                    ' | Estimated exits: '+
+                    best.estimatedExits
+                  );
+                }
+
+                for(const warning of test.warnings) {
+                  const message=
+                    name+' | FOLD '+(k+1)+
+                    ' | '+warning;
+
+                  console.log('WARNING: '+message);
+                  reportWarnings.push(message);
                 }
               }
 
-              candidates.sort(
-                (a,b)=>b.score-a.score
-              );
-
-              if(!candidates.length) {
-                console.log('FOLD SKIPPED');
-                break;
+              if(folds.length!==3) {
+                failed.push(
+                  name+': incomplete folds'
+                );
+                continue;
               }
 
-              const best=candidates[0];
-
-              const test=backtest(
-                fn,from,to,best.mult,best.rr
+              const trades=folds.reduce(
+                (s,r)=>s+r.trades,0
               );
 
-              const benchmark=(
-                spy[to-1].c*(1-cfg.fee)/
-                (spy[from].o*(1+cfg.fee))-1
-              )*100;
-
-              compounded*=1+test.total/100;
-              folds.push(test);
-
-              console.log(
-                'FOLD '+(k+1)+
-                ' | '+dates[from]+
-                ' - '+dates[to-1]
+              const wins=folds.reduce(
+                (s,r)=>s+r.wins,0
               );
 
-              console.log(
-                'ATR: '+best.mult+
-                ' | RR: '+best.rr
+              const gp=folds.reduce(
+                (s,r)=>s+r.gp,0
               );
 
-              console.log(
-                'RETURN: '+fmt(test.total)+'%'+
-                ' | SPY: '+fmt(benchmark)+'%'+
-                ' | DD: '+fmt(test.dd)+'%'
+              const gl=folds.reduce(
+                (s,r)=>s+r.gl,0
               );
 
-              console.log(
-                'TRADES: '+test.trades+
-                ' | PF: '+fmt(test.pf)+
-                ' | EXPOSURE: '+fmt(test.exposure)+'%'
+              const estimatedExits=folds.reduce(
+                (s,r)=>s+r.estimatedExits,0
               );
 
-              console.log(
-                'AVG MONTH: '+fmt(test.avgMonth)+'%'+
-                ' | MONTHS >=5%: '+test.targetMonths+
-                '/'+test.months+
-                ' | MISSING BARS: '+test.missingBars
+              const missingBars=folds.reduce(
+                (s,r)=>s+r.missingBars,0
+              );
+
+              const total=(compounded-1)*100;
+
+              const years=(
+                new Date(dates.at(-1))-
+                new Date(dates[firstTest])
+              )/(365.25*86400000);
+
+              const maxFoldDD=Math.max(
+                ...folds.map(r=>r.dd)
+              );
+
+              const positiveFolds=folds.filter(
+                r=>r.total>0
+              ).length;
+
+              const pf=gl?gp/gl:NaN;
+
+              const qualified=
+                trades>=200 &&
+                pf>=1.3 &&
+                maxFoldDD<15 &&
+                positiveFolds===3 &&
+                total>0 &&
+                estimatedExits===0 &&
+                trainingEstimatedExits===0 &&
+                missingBars===0;
+
+              summary.push({
+                name,
+                total,
+                annual:(
+                  compounded**(1/years)-1
+                )*100,
+                finalCapital:
+                  cfg.capital*compounded,
+                maxFoldDD,
+                trades,
+                winRate:
+                  trades?wins/trades*100:0,
+                pf,
+                positiveFolds,
+                targetMonths:folds.reduce(
+                  (s,r)=>s+r.targetMonths,0
+                ),
+                positiveMonths:folds.reduce(
+                  (s,r)=>s+r.positiveMonths,0
+                ),
+                months:folds.reduce(
+                  (s,r)=>s+r.months,0
+                ),
+                estimatedExits,
+                trainingEstimatedExits,
+                missingBars,
+                qualified
+              });
+
+            } catch(error) {
+              failed.push(
+                name+': '+error.message
+              );
+
+              console.error(
+                'STRATEGY ERROR: '+name+
+                ' | '+error.message
               );
             }
-
-            if(folds.length!==3) continue;
-
-            const trades=folds.reduce(
-              (s,r)=>s+r.trades,0
-            );
-
-            const wins=folds.reduce(
-              (s,r)=>s+r.wins,0
-            );
-
-            const gp=folds.reduce((s,r)=>s+r.gp,0);
-            const gl=folds.reduce((s,r)=>s+r.gl,0);
-
-            summary.push({
-              name,
-              total:(compounded-1)*100,
-              maxFoldDD:Math.max(
-                ...folds.map(r=>r.dd)
-              ),
-              trades,
-              winRate:trades?wins/trades*100:0,
-              pf:gl?gp/gl:NaN,
-              positiveFolds:folds.filter(
-                r=>r.total>0
-              ).length,
-              targetMonths:folds.reduce(
-                (s,r)=>s+r.targetMonths,0
-              ),
-              months:folds.reduce(
-                (s,r)=>s+r.months,0
-              )
-            });
           }
 
           summary.sort((a,b)=>b.total-a.total);
@@ -668,25 +821,96 @@ jobs:
           console.log('');
           console.log('=== FINAL RANKING ===');
 
+          console.log(
+            'SPY BENCHMARK: '+
+            fmt((spyCompound-1)*100)+'%'
+          );
+
           for(const r of summary) {
+            console.log('--------------------------');
+            console.log('STRATEGY: '+r.name);
+
             console.log(
-              r.name+
-              ' | RETURN: '+fmt(r.total)+'%'+
-              ' | MAX FOLD DD: '+fmt(r.maxFoldDD)+'%'+
-              ' | TRADES: '+r.trades+
+              'FINAL CAPITAL: '+
+              fmt(r.finalCapital)+' USD'
+            );
+
+            console.log(
+              'RETURN: '+fmt(r.total)+'%'+
+              ' | ANNUAL: '+fmt(r.annual)+'%'+
+              ' | MAX FOLD DD: '+
+                fmt(r.maxFoldDD)+'%'
+            );
+
+            console.log(
+              'TRADES: '+r.trades+
               ' | WIN: '+fmt(r.winRate)+'%'+
-              ' | PF: '+fmt(r.pf)+
-              ' | POSITIVE FOLDS: '+r.positiveFolds+'/3'+
-              ' | MONTHS >=5%: '+r.targetMonths+
-              '/'+r.months
+              ' | PF: '+fmt(r.pf)
+            );
+
+            console.log(
+              'POSITIVE FOLDS: '+
+                r.positiveFolds+'/3'+
+              ' | POSITIVE MONTHS: '+
+                r.positiveMonths+'/'+r.months+
+              ' | MONTHS >=5%: '+
+                r.targetMonths+'/'+r.months
+            );
+
+            console.log(
+              'MISSING BARS: '+r.missingBars+
+              ' | ESTIMATED EXITS: '+
+                r.estimatedExits+
+              ' | TRAIN ESTIMATED EXITS: '+
+                r.trainingEstimatedExits
+            );
+
+            console.log(
+              'DATA QUALITY: '+
+              (
+                r.estimatedExits ||
+                r.trainingEstimatedExits ||
+                r.missingBars ?
+                'WARNING' : 'OK'
+              )
+            );
+
+            console.log(
+              'RESEARCH FILTER: '+
+              (r.qualified?'PASS':'FAIL')
             );
           }
+
+          console.log('');
+          console.log('=== DATA QUALITY REPORT ===');
+
+          if(!reportWarnings.length)
+            console.log('NO SETTLEMENT WARNINGS');
+
+          for(const warning of reportWarnings)
+            console.log('WARNING: '+warning);
+
+          for(const failure of failed)
+            console.log('FAILED: '+failure);
+
+          console.log('');
+          console.log(
+            'QUALIFIED STRATEGIES: '+
+            summary.filter(r=>r.qualified).length
+          );
 
           console.log(
             'STRATEGIES TESTED: '+summary.length+'/7'
           );
 
-          if(!summary.length)
+          console.log(
+            'DATA SUCCESS: '+datasets.size+
+            '/'+symbols.length
+          );
+
+          console.log('ORDERS SUBMITTED: 0');
+
+          if(summary.length!==7)
             process.exitCode=1;
 
           JS
